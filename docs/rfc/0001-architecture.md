@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft — awaiting approval (Phase 1) |
+| **Status** | Draft r2 — parameters confirmed, awaiting go-ahead for Phase 2 |
 | **Scope** | Whole system: compute, control plane, networking, storage, host ops, clustering |
 | **Targets** | macOS 15+ on Apple Silicon (`arm64`); feature-detected extras on macOS 26+ |
 | **Supersedes** | — |
@@ -31,16 +31,18 @@ Two sandbox classes share one API:
 The controller/worker split exists from day one behind a Go interface: in single-node mode
 it is an in-process call; in cluster mode it is gRPC over mTLS on the tailnet.
 
-### Assumed defaults (the "Optional Customization Parameters" were left blank)
+### Confirmed parameters
 
-| Parameter | Assumption used in this RFC |
+| Parameter | Decision |
 |---|---|
-| Preferred stack | Go (daemon, CLI, agent, proxy, netstack) + Swift (VMM process, menu bar app) + SQLite |
-| Primary workload focus | AI coding / computer-use agents first; macOS CI builds second; remote dev envs third |
-| Host specs | Mac mini M4 Pro class, 48 GB unified memory, 1 TB internal + 2 TB Thunderbolt NVMe |
+| Preferred stack | **Confirmed:** Go (daemon, CLI, agent, proxy, netstack) + Swift (VMM process, menu bar app) + SQLite |
+| Primary workload focus | **All three, equal weight:** AI coding / computer-use agents, macOS CI builds, remote dev environments |
+| Reference host | **Mac mini M1, 16 GB unified memory, 250 GB internal SSD** — the small end of Apple Silicon; see §2.1 for the resource budget this implies |
+| Preview TLS default | **`internal-ca`** (`*.tupac.internal`, split DNS over Tailscale) |
+| macOS base images | **Tart-compatible OCI import first**, IPSW builds later; Xcode shipped as a separate *toolchain disk* (§7.4) |
 
-These assumptions influence defaults only (warm-pool sizes, memory reserve, default network
-profile = `internet-only`), not the architecture.
+The reference host influences defaults (memory reserve, warm-pool sizes, storage quotas,
+blob retention), not the architecture: the same code scales up to larger Macs by config.
 
 ### Non-goals (v1)
 
@@ -84,6 +86,53 @@ profile = `internet-only`), not the architecture.
 | Tailscale MagicDNS has no wildcard subdomains and `tailscale cert` issues only the exact node name | Preview routing offers three TLS/DNS modes (§8.5) |
 | FileVault on Apple Silicon blocks unattended boot after power loss | `doctor` flags FileVault + `autorestart` as an availability conflict; operator decides |
 | DNS hostnames forbid `_` | Resource IDs are DNS-label-safe: `sbx-k7f3x9m2q4` (Crockford base32, lowercase) |
+
+### 2.1 Reference host profile: Mac mini M1 / 16 GB / 250 GB
+
+The M1 is fully supported (macOS guests, Linux guests, Rosetta for Linux, `saveMachineStateTo`
+on macOS 14+ hosts, macOS 26 compatible). It does **not** support nested virtualization
+(M3+ only), so no KVM inside Linux sandboxes. The binding constraints are memory and disk.
+
+**CPU** — 8 cores (4 performance + 4 efficiency). Default vCPU overcommit 2.0 → 16 vCPU
+budget; macOS VMs default to 4 vCPU, Linux microVMs to 1–2.
+
+**Memory budget** (default `memory_reserve = max(3.5 GiB, 20 %)` → ~3.5 GiB for macOS host +
+`tupacd`; ~12.5 GiB schedulable):
+
+| Mix (examples, all valid on this host) | macOS VMs | Linux microVMs | Total guests |
+|---|---|---|---|
+| **CI-heavy:** one Xcode build VM | 1 × 8 GiB | 4 × 1 GiB | 12 GiB |
+| **Computer-use:** two light macOS desktops | 2 × 4 GiB | 4 × 1 GiB | 12 GiB |
+| **Agents / dev envs:** Linux only | — | 6 × 2 GiB, or 12 × 1 GiB | 12 GiB |
+
+Consequences:
+- The 2-slot rule is still enforced, but on 16 GB memory admission will often be the tighter
+  limit (two Xcode-sized VMs do not fit). The scheduler reports which limit was hit
+  (`capacity/memory-exhausted` vs `capacity/macos-slots-exhausted`).
+- Memory overcommit stays at 1.0 by default; the balloon device is enabled so idle guests can
+  be squeezed. On `warning` memory pressure, auto-sleep kicks in for the idlest sandbox
+  (sleeping macOS VMs release both their slot and their RAM); on `critical`, admissions stop.
+- Linux warm pool default: **1 VM × 1 vCPU × 1 GiB** (the agent base image). Larger pools are
+  opt-in.
+
+**Disk budget** — after macOS itself, roughly 150–180 GB are realistically usable internally.
+Order-of-magnitude sizes on disk: macOS base image ~25–30 GB, an Xcode install ~40–60 GB,
+Linux rootfs images 0.1–2 GB, CoW clones grow only with writes.
+
+Consequences:
+- **External Thunderbolt/USB4 NVMe is strongly recommended** as the storage root — for capacity
+  and to spare the internal SSD's write endurance (CI builds and swap under memory pressure
+  both write heavily). `doctor` warns when the storage root is internal.
+- **Internal-only mode** is supported with conservative defaults: `images.keep_blobs = false`
+  (compressed OCI blobs are deleted after unpacking, avoiding a ~2× footprint),
+  `images.max_cache_size = 80GiB`, `storage.min_free = 25GiB`, at most one cached macOS
+  base + one toolchain disk, snapshot retention 3 per sandbox.
+- Xcode is a separate toolchain disk shared via `clonefile` (§7.4), so N macOS versions ×
+  M Xcode versions do not cost N×M full images.
+
+**Self-hosted e2e runner** — on this host the GitHub runner competes with real workloads;
+e2e jobs reserve resources through TUPAC itself (they create sandboxes via the API like any
+client) and run serialized with a concurrency group.
 
 ---
 
@@ -340,12 +389,12 @@ Queue is FIFO with an optional integer `priority`; queued items are cancellable 
 
 ### 6.4 Admission control
 
-- **Memory:** `Σ guest memory ≤ host_total − reserve` (default reserve: `max(8 GiB, 20 %)`);
-  `overcommit_ratio` (default 1.0) can be raised with balloon reclaim enabled. Memory pressure
-  `critical` blocks new admissions and triggers auto-sleep of the idlest sandboxes.
+- **Memory:** `Σ guest memory ≤ host_total − reserve` (default reserve: `max(3.5 GiB, 20 %)`,
+  see §2.1); `overcommit_ratio` (default 1.0) can be raised with balloon reclaim enabled.
+  Memory pressure `warning` auto-sleeps the idlest sandbox; `critical` blocks new admissions.
 - **CPU:** vCPUs per VM ≤ physical cores; total vCPU overcommit default 2.0.
 - **Disk:** sandbox disk size is a *virtual* size (sparse); admission checks free space against
-  `storage.min_free` (default 50 GiB / 10 %) and projected growth.
+  `storage.min_free` (default `max(25 GiB, 10 %)`) and projected growth.
 
 ---
 
@@ -413,10 +462,20 @@ CI and API tests run against.
 
 ### 7.4 `vz-macos` — macOS VM
 
-- **Images:** (a) import **Tart-compatible OCI images** (config + chunked compressed disk + NVRAM)
-  — lets users reuse existing public macOS base images; (b) `tupac image create macos --ipsw
-  latest` via `VZMacOSRestoreImage` + `VZMacOSInstaller`, followed by a scripted first-boot
-  provisioning (Screen Sharing + `tupac-agent` LaunchDaemon + `admin` user). No private APIs.
+- **Images (primary path, Phase 2):** import **Tart-compatible OCI images** (config + chunked
+  compressed disk + NVRAM). This is the most effective path: ready-made, maintained public
+  macOS bases exist, it needs no Setup Assistant automation, and it gives a working macOS
+  sandbox early. On first boot TUPAC installs `tupac-agent` as a LaunchDaemon (via a one-time
+  bootstrap over the guest's SSH or a provisioning disk) and seals the result as a local
+  TUPAC base image.
+- **Images (secondary path, later):** `tupac image create macos --ipsw latest` via
+  `VZMacOSRestoreImage` + `VZMacOSInstaller`, followed by scripted first-boot provisioning
+  (Screen Sharing + agent + `admin` user). No private APIs.
+- **Toolchain disks:** Xcode (and other large SDKs) live on a separate APFS disk image
+  (`images/toolchains/xcode-<ver>.img`) attached as a second virtio-blk device and mounted by
+  the agent at `/Applications/Xcode-<ver>.app` (symlink + `xcode-select`). Each sandbox gets a
+  `clonefile` of it, so the base image stays ~25–30 GB and Xcode versions are stored once.
+  Spec field: `"toolchains": ["xcode-16.4"]`.
 - **Clone:** `clonefile(disk.img)`, `clonefile(aux.img)` (NVRAM); a **fresh
   `VZMacMachineIdentifier`** per sandbox; same `VZMacHardwareModel` as the base.
 - **Devices:** `VZMacGraphicsDeviceConfiguration` (headless, 1920×1080), keyboard/trackpad,
@@ -621,7 +680,9 @@ Available from CLI (`tupac panic`), menu bar (confirm dialog) and dashboard. Re-
   Thunderbolt NVMe, Spotlight indexing **off** (`mdutil -i off`), Time Machine exclusion,
   "Ignore ownership" **off**.
 - Images are reference-counted by sandboxes/snapshots/pools; `tupac image prune` and an LRU
-  policy (`images.max_cache_size`) evict unused ones.
+  policy (`images.max_cache_size`) evict unused ones. `images.keep_blobs` (default `false` when
+  the storage root is under 500 GB) drops compressed OCI blobs once unpacked; re-push or
+  re-pull re-fetches them.
 - Disk reclamation: deleting a clone frees only its unique blocks; free-space accounting uses
   `ATTR_CMNEXT_PRIVATESIZE` (private size) per file so the UI reports real usage, not the
   virtual size.
@@ -667,18 +728,25 @@ listen = ["unix:///var/run/tupac/tupacd.sock", "127.0.0.1:7443"]
 role   = "all"            # all | controller | worker
 
 [storage]
-root = "/Volumes/TupacData"
-min_free = "50GiB"
+root = "/Volumes/TupacData"   # internal-only mode: "/Users/Shared/TUPAC" (doctor warns)
+min_free = "25GiB"
 allowed_mount_roots = []
+
+[images]
+keep_blobs = false
+max_cache_size = "80GiB"
 
 [compute.macos]
 max_slots = 2             # clamped to 2
+default_cpu = 4
+default_memory = "4GiB"
 [compute.linux]
-warm_pool = [{ image = "ghcr.io/swissmarley/tupac-agent-base:24.04", cpu = 2, memory = "2GiB", size = 2 }]
+warm_pool = [{ image = "ghcr.io/swissmarley/tupac-agent-base:24.04", cpu = 1, memory = "1GiB", size = 1 }]
 
 [resources]
-memory_reserve = "8GiB"
+memory_reserve = "3.5GiB"   # effective: max(this, 20% of RAM)
 overcommit_cpu = 2.0
+overcommit_memory = 1.0
 
 [network]
 default_profile = "internet-only"
@@ -965,7 +1033,7 @@ exposing sandbox tools to AI agents — Phase 3 stretch).
 
 | Phase | Deliverables | Exit criteria |
 |---|---|---|
-| **2 — Core engine & diagnostics** | config, `doctor`/`init` (checks + safe fixers), storage manager (clonefile, layout, GC), image pull + Linux ext4 builder + Tart-format import, `Driver` interface + `fake`, `tupac-vmm` (Swift), `vz-linux`, `vz-macos`, slot pools + queue, agent v0 (handshake, exec, files), worker adoption; temporary NIC = `none`/`vz-nat` | `doctor` green on target host; Linux sandbox p50 boot measured (target < 2 s cold, < 1 s warm); 3rd macOS VM refused with the documented error; killing `tupacd` leaves VMs running and they are re-adopted; spikes S1–S5 resolved |
+| **2 — Core engine & diagnostics** | config, `doctor`/`init` (checks + safe fixers), storage manager (clonefile, layout, GC), image pull + Linux ext4 builder + Tart-format import, `Driver` interface + `fake`, `tupac-vmm` (Swift), `vz-linux`, `vz-macos`, slot pools + queue, agent v0 (handshake, exec, files), worker adoption; temporary NIC = `none`/`vz-nat` | `doctor` green on the reference M1 host; Linux sandbox p50 boot measured (target < 2 s cold, < 1 s warm); 3rd macOS VM refused with the documented error; killing `tupacd` leaves VMs running and they are re-adopted; spikes S1–S5 resolved |
 | **3 — API, exec, CLI** | OpenAPI spec, HTTP/WS/SSE server, SQLite store + migrations, auth & scopes, idempotency, sync/stream/WS exec, files, snapshots/restore, events, `tupac` CLI, Go SDK | e2e suite green on self-hosted runner; API conformance tests; CLI covers every endpoint |
 | **4 — Networking & previews** | netstack + relay, profiles + egress rules, DNS forwarder, preview proxy, internal CA / ACME / tailnet-path, tsnet & host Tailscale modes, port-forward, VNC-over-WS | escape-attempt test matrix all denied for `internet-only`; previews reachable from a second tailnet device over HTTPS; netstack ≥ 1 Gbps |
 | **5 — UI & clustering** | TupacBar, web dashboard, kill switch UI, cluster join + mTLS + session/data-plane gRPC, placement across nodes | 2-node cluster runs 4 macOS VMs; node loss handled per §12.2; UI shows live telemetry & slots |
@@ -985,10 +1053,14 @@ exposing sandbox tools to AI agents — Phase 3 stretch).
 | S7 | Exact VZ error surfaced when the system macOS VM limit is hit, across macOS 15/26 | Map in `tupac-vmm` to exit code 12; integration test |
 | S8 | `apple/container` API stability (pre-1.0) | Keep driver opt-in and isolated behind the interface |
 
-**Decisions I need from you before Phase 2:**
+| S9 | Toolchain disk approach for Xcode (mounting at `/Applications`, `xcode-select`, license acceptance, simulator runtimes) | Fallback: Xcode baked into a dedicated base image (larger, but proven) |
 
-1. Confirm the stack (Go + Swift + SQLite) or override.
-2. Primary workload focus (affects defaults: warm pools, default profile, macOS image priority).
-3. Host specs (affects memory reserve, pool sizes, test targets).
-4. Preview TLS default: `internal-ca` (requires `tupac ca install` on clients) vs `acme` (needs a domain + DNS provider API token).
-5. macOS base images: start with Tart-compatible OCI import (fastest path) or IPSW-built images only.
+### Decision log
+
+| Date | Decision |
+|---|---|
+| 2026-11-29 | Stack confirmed: Go + Swift + SQLite |
+| 2026-11-29 | Workload focus: agents (coding + computer-use), macOS CI, remote dev envs — equal weight |
+| 2026-11-29 | Reference host: Mac mini M1, 16 GB, 250 GB internal (§2.1 budgets) |
+| 2026-11-29 | Preview TLS default: `internal-ca` |
+| 2026-11-29 | macOS images: Tart-compatible OCI import first, IPSW later; Xcode as toolchain disk |
