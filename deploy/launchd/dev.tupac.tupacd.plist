@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.tupac.tupacd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/tupacd</string>
+		<string>--config</string>
+		<string>/Library/Application Support/TUPAC/tupac.toml</string>
+	</array>
+	<key>UserName</key>
+	<string>_tupac</string>
+	<key>GroupName</key>
+	<string>_tupac</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>/Volumes/TupacData/tupac/logs/tupacd.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Volumes/TupacData/tupac/logs/tupacd.log</string>
+</dict>
+</plist>

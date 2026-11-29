@@ -22,6 +22,8 @@ jobs:
         run: |
           go vet ./...
           GOOS=darwin GOARCH=arm64 go vet ./...
+      - name: Validate OpenAPI document
+        run: pipx run openapi-spec-validator==0.7.1 api/openapi/tupac.v1.yaml
       - name: Protobuf lint
         run: |
           go install github.com/bufbuild/buf/cmd/buf@v1.47.2

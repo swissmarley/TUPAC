@@ -169,12 +169,15 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
             reply(VMMError.unsupported("this VM configuration does not support save/restore"))
             return
         }
+        // A VM the caller paused itself (live snapshot) stays paused after saving, so its
+        // disks remain consistent with the saved memory until the caller resumes it.
+        let wasPaused = vm.state == .paused
         let doSave = {
             self.vm.saveMachineStateTo(url: URL(fileURLWithPath: path)) { [weak self] err in
                 guard let self else { return }
                 if let err {
                     reply(err)
-                    self.vm.resume { _ in }
+                    if !wasPaused { self.vm.resume { _ in } }
                     return
                 }
                 reply(nil)
@@ -183,7 +186,7 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
                     DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {
                         self.finish(.saved, "saved", path)
                     }
-                } else {
+                } else if !wasPaused {
                     self.vm.resume { _ in }
                 }
             }

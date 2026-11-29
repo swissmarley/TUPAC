@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | r3 — Phase 2 implemented (engine, drivers, agent, CLI); awaiting validation on the Mac |
+| **Status** | r4 — Phases 2–3 implemented (engine, drivers, agent, API, SQLite, CLI); awaiting validation on the Mac |
 | **Scope** | Whole system: compute, control plane, networking, storage, host ops, clustering |
 | **Targets** | macOS 15+ on Apple Silicon (`arm64`); feature-detected extras on macOS 26+ |
 | **Supersedes** | — |
@@ -1079,3 +1079,10 @@ exposing sandbox tools to AI agents — Phase 3 stretch).
 | 2026-11-29 | Phase 2: macOS base images are "sealed" once (`tupac image seal`): boot over NAT, install tupac-agent via SSH, register a new image; sandboxes then use vsock only |
 | 2026-11-29 | Phase 2: engine state is JSON + flock (multi-process safe for the CLI); SQLite arrives with the Phase 3 daemon behind the same interfaces |
 | 2026-11-29 | Phase 2: foreign macOS VMs are inferred from Virtualization.framework refusals (exit 12), not from counting VZ processes, so Docker Desktop & co. (Linux VZ guests) never steal macOS slots |
+| 2026-11-29 | Phase 3: API wire types live in `pkg/types` (stable public contract); the server maps domain records to them. Environment values are never returned (`envKeys` only) |
+| 2026-11-29 | Phase 3: create/start admit synchronously (so `429`/`503` are immediate) and boot in the background; every lifecycle call supports `?wait=<state>&timeout=` |
+| 2026-11-29 | Phase 3: background processes are tracked inside the guest (`/tmp/.tupac/proc`), so they survive API restarts with no host state |
+| 2026-11-29 | Phase 3: snapshots are APFS clones taken while the VM is paused; memory snapshots restore in place only; new sandboxes can be created from disk snapshots (`source.snapshot`) |
+| 2026-11-29 | Phase 3: kill switch = freeze admissions + pause/stop/kill VMs, persisted across daemon restarts; the egress cut joins in Phase 4 |
+| 2026-11-29 | Phase 3: TCP listeners must be loopback unless `server.tls_cert/tls_key` are set; `0.0.0.0`/`::` are always refused. A Unix-socket caller running as the daemon user or root is a local admin (peer credentials) |
+| 2026-11-29 | Phase 3: image index stays a JSON file next to the images; the operation journal (§9.4 `operations`) is deferred — teardown resumes via the `destroying` state instead |

@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/swissmarley/tupac/internal/agentclient"
@@ -34,7 +36,7 @@ const NodeID = "node-local"
 type Engine struct {
 	Cfg       config.Config
 	Log       *slog.Logger
-	Store     *state.FileStore
+	Store     state.Store
 	Storage   *storage.Manager
 	Images    *image.Store
 	Drivers   map[sandbox.OS]driver.Driver
@@ -43,6 +45,63 @@ type Engine struct {
 	// Host returns current host capacity (overridable in tests).
 	Host func() (scheduler.HostCapacity, error)
 	Now  func() time.Time
+	// Events receives sandbox state transitions and other notable events (may be nil).
+	Events Emitter
+	// Snapshots persists snapshot records (nil: snapshots unsupported, e.g. FileStore).
+	Snapshots SnapshotStore
+
+	frozen atomic.Bool
+	bgCtx  context.Context
+	bgStop context.CancelFunc
+	bgWG   sync.WaitGroup
+}
+
+// Emitter publishes events (implemented by the events bus).
+type Emitter interface {
+	Emit(typ, subject string, payload any)
+}
+
+// SnapshotStore persists snapshot metadata.
+type SnapshotStore interface {
+	SaveSnapshot(*sandbox.Snapshot) error
+	GetSnapshot(id string) (*sandbox.Snapshot, error)
+	ListSnapshots(sandboxID string) ([]*sandbox.Snapshot, error)
+	DeleteSnapshot(id string) error
+}
+
+// Go runs fn in the background, tracked so Shutdown can wait for it. fn receives a context
+// that is cancelled only when the engine shuts down (not when an HTTP request ends).
+func (e *Engine) Go(fn func(ctx context.Context)) {
+	e.bgWG.Add(1)
+	go func() {
+		defer e.bgWG.Done()
+		fn(e.bgCtx)
+	}()
+}
+
+// Shutdown waits up to timeout for background operations, then cancels them. Running VMs
+// are not touched: they keep running and are re-adopted on the next start.
+func (e *Engine) Shutdown(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() { e.bgWG.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		e.bgStop()
+		<-done
+	}
+}
+
+// Freeze stops (true) or resumes (false) admitting new work (kill switch).
+func (e *Engine) Freeze(on bool) { e.frozen.Store(on) }
+
+// Frozen reports whether admissions are frozen.
+func (e *Engine) Frozen() bool { return e.frozen.Load() }
+
+func (e *Engine) emit(typ, subject string, payload any) {
+	if e.Events != nil {
+		e.Events.Emit(typ, subject, payload)
+	}
 }
 
 // Open wires an engine from configuration.
@@ -56,6 +115,16 @@ func Open(cfg config.Config, log *slog.Logger) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	return OpenWithStore(cfg, log, st)
+}
+
+// OpenWithStore wires an engine over an explicit state store (the daemon uses SQLite).
+func OpenWithStore(cfg config.Config, log *slog.Logger, st state.Store) (*Engine, error) {
+	sm := storage.NewManager(cfg.Storage.Root)
+	sm.AllowCopyFallback = cfg.Storage.AllowCopyFallback
+	if err := sm.Layout.Ensure(); err != nil {
+		return nil, err
+	}
 	imgs := image.NewStore(sm.Layout, log)
 	e := &Engine{
 		Cfg: cfg, Log: log, Store: st, Storage: sm, Images: imgs,
@@ -67,12 +136,16 @@ func Open(cfg config.Config, log *slog.Logger) (*Engine, error) {
 		sandbox.MacOS: vz.New(cfg, sandbox.MacOS, sm, imgs, log),
 	}
 	e.Slots = &scheduler.SlotPool{
-		Store: st.Leases(), NodeID: NodeID, Total: cfg.Compute.MacOS.MaxSlots,
+		Store: st.LeaseStore(), NodeID: NodeID, Total: cfg.Compute.MacOS.MaxSlots,
 		Foreign:  func() int { return st.Foreign(e.Now()) },
 		QueueLen: func() int { return e.queueLen(sandbox.MacOS) },
 		Now:      func() time.Time { return e.Now() },
 	}
 	e.Host = e.hostCapacity
+	e.bgCtx, e.bgStop = context.WithCancel(context.Background())
+	if ss, ok := st.(SnapshotStore); ok {
+		e.Snapshots = ss
+	}
 	return e, nil
 }
 
@@ -209,6 +282,10 @@ func startsWithDotDot(rel string) bool { return len(rel) >= 3 && rel[:3] == "../
 
 // admit checks resources and acquires a macOS slot. Callers hold the store lock.
 func (e *Engine) admit(ctx context.Context, sb *sandbox.Sandbox) error {
+	if e.Frozen() {
+		return &sandbox.Problem{Type: ProblemFrozen, Title: "Admissions frozen", Status: 503,
+			Detail: "the kill switch is engaged; re-arm it to start sandboxes again", RetryAfter: time.Minute}
+	}
 	host, err := e.Host()
 	if err != nil {
 		return err
@@ -230,7 +307,27 @@ func (e *Engine) admit(ctx context.Context, sb *sandbox.Sandbox) error {
 	return nil
 }
 
-func (e *Engine) save(sb *sandbox.Sandbox) error { return e.Store.SaveSandbox(sb) }
+// ProblemFrozen is returned while the kill switch is engaged.
+const ProblemFrozen = "capacity/admissions-frozen"
+
+// save persists a record and emits "sandbox.<state>" when the state changed.
+func (e *Engine) save(sb *sandbox.Sandbox) error {
+	var prev sandbox.State
+	if e.Events != nil {
+		if old, err := e.Store.GetSandbox(sb.ID); err == nil {
+			prev = old.State
+		}
+	}
+	if err := e.Store.SaveSandbox(sb); err != nil {
+		return err
+	}
+	if e.Events != nil && prev != sb.State {
+		e.Events.Emit("sandbox."+string(sb.State), sb.ID, map[string]any{
+			"id": sb.ID, "name": sb.Spec.Name, "os": sb.Spec.OS, "state": sb.State, "reason": sb.StateReason, "previous": prev,
+		})
+	}
+	return nil
+}
 
 // locked runs fn under the store lock.
 func (e *Engine) locked(fn func() error) error {
@@ -242,35 +339,81 @@ func (e *Engine) locked(fn func() error) error {
 	return fn()
 }
 
-// Create admits and boots a new sandbox. If capacity is exhausted and the spec asks for
-// queueing, the sandbox is persisted in state "queued" and returned without error.
+// Create admits and boots a new sandbox synchronously. If capacity is exhausted and the
+// spec asks for queueing, the sandbox is persisted in state "queued" and returned.
 func (e *Engine) Create(ctx context.Context, spec sandbox.Spec) (*sandbox.Sandbox, error) {
+	sb, img, err := e.admitNew(ctx, spec)
+	if err != nil || sb.State == sandbox.Queued {
+		return sb, err
+	}
+	return sb, e.boot(ctx, sb, img, false)
+}
+
+// CreateAsync validates and admits synchronously (so capacity errors are returned to the
+// caller) and boots in the background. done receives the boot result.
+func (e *Engine) CreateAsync(ctx context.Context, spec sandbox.Spec) (*sandbox.Sandbox, <-chan error, error) {
+	sb, img, err := e.admitNew(ctx, spec)
+	done := make(chan error, 1)
+	if err != nil {
+		return sb, nil, err
+	}
+	if sb.State == sandbox.Queued {
+		done <- nil
+		return sb, done, nil
+	}
+	cp := *sb
+	e.Go(func(bg context.Context) { done <- e.boot(bg, &cp, img, false) })
+	return sb, done, nil
+}
+
+func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec) (*sandbox.Sandbox, image.Image, error) {
+	var snap *sandbox.Snapshot
+	if spec.Source != nil && spec.Source.Snapshot != "" {
+		if e.Snapshots == nil {
+			return nil, image.Image{}, sandbox.ErrInvalid(errors.New("snapshots are not supported by this state store"))
+		}
+		var err error
+		if snap, err = e.Snapshots.GetSnapshot(spec.Source.Snapshot); err != nil {
+			return nil, image.Image{}, sandbox.ErrNotFound("snapshot", spec.Source.Snapshot)
+		}
+		spec.Image, spec.OS = snap.Image, snap.OS
+		r := &spec.Resources
+		if r.CPU == 0 {
+			r.CPU = snap.Resources.CPU
+		}
+		if r.MemoryMiB == 0 {
+			r.MemoryMiB = snap.Resources.MemoryMiB
+		}
+		if r.DiskGiB < snap.Resources.DiskGiB {
+			r.DiskGiB = snap.Resources.DiskGiB
+		}
+	}
 	img, err := e.Images.Get(spec.Image)
 	if err != nil {
-		return nil, err
+		return nil, img, sandbox.ErrNotFound("image", spec.Image)
 	}
 	e.ApplyDefaults(&spec, img)
 	spec.Image = img.Ref
 	if err := spec.Validate(); err != nil {
-		return nil, sandbox.ErrInvalid(err)
+		return nil, img, sandbox.ErrInvalid(err)
 	}
 	if string(spec.OS) != img.OS {
-		return nil, sandbox.ErrInvalid(fmt.Errorf("image %s is a %s image, spec asks for %s", img.Ref, img.OS, spec.OS))
+		return nil, img, sandbox.ErrInvalid(fmt.Errorf("image %s is a %s image, spec asks for %s", img.Ref, img.OS, spec.OS))
 	}
 	if err := e.checkMounts(&spec); err != nil {
-		return nil, sandbox.ErrInvalid(err)
+		return nil, img, sandbox.ErrInvalid(err)
 	}
 	d, err := e.driverFor(&sandbox.Sandbox{Spec: spec})
 	if err != nil {
-		return nil, err
+		return nil, img, err
 	}
 	if nc, ok := d.(driver.NetworkChecker); ok {
 		if err := nc.CheckNetwork(spec.Network.Profile); err != nil {
-			return nil, sandbox.ErrInvalid(err)
+			return nil, img, sandbox.ErrInvalid(err)
 		}
 	}
 	if c := d.Capabilities(ctx); !c.Available {
-		return nil, &sandbox.Problem{Type: sandbox.ProblemNoCapableNode, Title: "Driver unavailable", Status: 422, Detail: c.Name + ": " + c.Reason}
+		return nil, img, &sandbox.Problem{Type: sandbox.ProblemNoCapableNode, Title: "Driver unavailable", Status: 422, Detail: c.Name + ": " + c.Reason}
 	}
 	now := e.Now().UTC()
 	sb := &sandbox.Sandbox{
@@ -293,16 +436,22 @@ func (e *Engine) Create(ctx context.Context, spec sandbox.Spec) (*sandbox.Sandbo
 		return e.save(sb)
 	})
 	if err != nil {
-		return nil, err
+		return nil, img, err
+	}
+	if snap != nil && sb.State != sandbox.Queued {
+		if err := e.cloneFromSnapshot(sb, snap); err != nil {
+			_ = e.locked(func() error {
+				_ = sb.Transition(sandbox.Error, "clone_failed: "+err.Error(), e.Now().UTC())
+				e.releaseSlot(ctx, sb)
+				return e.save(sb)
+			})
+			return sb, img, err
+		}
 	}
 	if sb.State == sandbox.Queued {
 		e.Log.Info("sandbox queued", "sandbox", sb.ID, "reason", sb.StateReason)
-		return sb, nil
 	}
-	if err := e.boot(ctx, sb, img, false); err != nil {
-		return sb, err
-	}
-	return sb, nil
+	return sb, img, nil
 }
 
 func isCapacity(err error) bool {
@@ -415,21 +564,44 @@ func (e *Engine) Get(idOrName string) (*sandbox.Sandbox, error) {
 // List returns sandboxes (optionally including destroyed tombstones).
 func (e *Engine) List(all bool) ([]*sandbox.Sandbox, error) { return e.Store.ListSandboxes(all) }
 
-// Start boots a stopped, sleeping, errored or queued sandbox.
+// Start boots a stopped, sleeping, errored or queued sandbox synchronously.
 func (e *Engine) Start(ctx context.Context, idOrName string) (*sandbox.Sandbox, error) {
+	sb, img, resume, err := e.admitStart(ctx, idOrName)
+	if err != nil || sb.State == sandbox.Running {
+		return sb, err
+	}
+	return sb, e.boot(ctx, sb, img, resume)
+}
+
+// StartAsync admits synchronously and boots in the background.
+func (e *Engine) StartAsync(ctx context.Context, idOrName string) (*sandbox.Sandbox, <-chan error, error) {
+	sb, img, resume, err := e.admitStart(ctx, idOrName)
+	if err != nil {
+		return sb, nil, err
+	}
+	done := make(chan error, 1)
+	if sb.State == sandbox.Running {
+		done <- nil
+		return sb, done, nil
+	}
+	cp := *sb
+	e.Go(func(bg context.Context) { done <- e.boot(bg, &cp, img, resume) })
+	return sb, done, nil
+}
+
+func (e *Engine) admitStart(ctx context.Context, idOrName string) (*sandbox.Sandbox, image.Image, bool, error) {
 	sb, err := e.Get(idOrName)
 	if err != nil {
-		return nil, err
+		return nil, image.Image{}, false, err
 	}
 	if sb.State == sandbox.Running {
-		return sb, nil
+		return sb, image.Image{}, false, nil
 	}
 	img, err := e.Images.Get(sb.Spec.Image)
 	if err != nil {
-		return nil, err
+		return nil, img, false, err
 	}
 	resume := sb.State == sandbox.Sleeping
-	var prepared bool
 	err = e.locked(func() error {
 		cur, err := e.Store.GetSandbox(sb.ID)
 		if err != nil {
@@ -441,11 +613,11 @@ func (e *Engine) Start(ctx context.Context, idOrName string) (*sandbox.Sandbox, 
 		default:
 			return sandbox.ErrState(fmt.Errorf("cannot start a sandbox in state %s", sb.State))
 		}
+		resume = sb.State == sandbox.Sleeping
 		if err := e.admit(ctx, sb); err != nil {
 			return err
 		}
-		prepared = sb.State != sandbox.Queued
-		if !prepared {
+		if sb.State == sandbox.Queued {
 			sb.State = sandbox.Provisioning // queued sandboxes were never prepared
 			sb.UpdatedAt = e.Now().UTC()
 		} else if err := sb.Transition(sandbox.Starting, "", e.Now().UTC()); err != nil {
@@ -455,10 +627,7 @@ func (e *Engine) Start(ctx context.Context, idOrName string) (*sandbox.Sandbox, 
 		sb.DesiredState = sandbox.Running
 		return e.save(sb)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return sb, e.boot(ctx, sb, img, resume)
+	return sb, img, resume, err
 }
 
 // Stop shuts a sandbox down (keeping its disk) and releases its slot.

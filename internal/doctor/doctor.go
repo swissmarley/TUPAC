@@ -431,7 +431,7 @@ func (d *Doctor) checkService(ctx context.Context) []Result {
 	if res, ok := d.run(ctx, "launchctl", "print", "system/dev.tupac.tupacd"); ok && res.ExitCode == 0 {
 		ld.Status, ld.Detail = OK, "loaded"
 	} else {
-		ld.Status, ld.Detail = Info, "not installed (the tupacd daemon arrives in Phase 3)"
+		ld.Status, ld.Detail, ld.Hint = Info, "not installed", "`sudo tupac service install` runs tupacd at boot (or `tupac up` for a session)"
 	}
 	return []Result{acct, ld}
 }

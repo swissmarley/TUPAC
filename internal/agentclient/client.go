@@ -84,6 +84,8 @@ type ExecRequest struct {
 	Cols    uint32
 	// Resize delivers terminal size changes ([rows, cols]) for TTY sessions.
 	Resize <-chan [2]uint32
+	// Signal delivers POSIX signals to forward to the process group.
+	Signal <-chan int
 }
 
 // ExecResult is the outcome of Run.
@@ -139,6 +141,23 @@ func (c *Client) Stream(ctx context.Context, req ExecRequest, stdout, stderr io.
 			}
 		}
 	}()
+	if req.Signal != nil {
+		go func() {
+			for {
+				select {
+				case sig, ok := <-req.Signal:
+					if !ok {
+						return
+					}
+					if send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_Signal{Signal: int32(sig)}}) != nil {
+						return
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
 	if req.Resize != nil {
 		go func() {
 			for {

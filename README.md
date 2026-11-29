@@ -6,8 +6,9 @@ cloud: API-driven, isolated **Linux microVM** and **macOS** sandboxes (create, e
 snapshot, teardown) built on Apple's `Virtualization.framework`, with zero-trust networking over
 Tailscale and HTTPS preview URLs.
 
-> **Status:** Phase 2 (core engine & host diagnostics) implemented; validation on a real Mac
-> pending. The `tupac` CLI drives the engine locally; the REST/WebSocket API arrives in Phase 3.
+> **Status:** Phases 2–3 implemented (engine, drivers, guest agent, REST/WebSocket/SSE API,
+> SQLite state, auth, CLI, Go SDK); validation on a real Mac pending. Networking isolation and
+> preview URLs are Phase 4.
 
 ## What works today
 
@@ -23,6 +24,10 @@ Tailscale and HTTPS preview URLs.
   Virtualization.framework refusal) with HTTP-429 problems or queueing.
 - Sleep/wake (memory saved to disk; sleeping macOS sandboxes free their slot), crash recovery
   and re-adoption of running VMs after the CLI/daemon restarts.
+- **`tupacd` API** (OpenAPI 3.1): async lifecycle with `?wait=`, exec (JSON, NDJSON streaming,
+  interactive WebSocket with PTY), background processes, files (raw, tar, multipart), APFS
+  snapshots (disk + memory, restore, fork), SSE events with replay, API keys with scopes and
+  label selectors, Idempotency-Key, kill switch, Prometheus metrics. Go SDK in `pkg/client`.
 
 ## Quick start (on the Mac)
 
@@ -30,6 +35,7 @@ Tailscale and HTTPS preview URLs.
 make build
 tupac init --storage-root /Volumes/TupacData && tupac doctor --fix
 tupac guest install --kernel <Image>                # see guest/kernel/README.md
+tupac up                                            # or: sudo tupac service install
 tupac sandbox create --image ubuntu:24.04 --name dev --network bridge
 tupac sandbox ssh dev
 ```
@@ -48,4 +54,5 @@ make lint
 
 - Architecture & repository blueprint: [`docs/rfc/0001-architecture.md`](docs/rfc/0001-architecture.md)
 - Phase 2 on a real Mac: [`docs/guides/phase2-mac.md`](docs/guides/phase2-mac.md)
+- API guide (auth, curl, WebSocket, SDK): [`docs/guides/api.md`](docs/guides/api.md)
 - Guest kernel: [`guest/kernel/README.md`](guest/kernel/README.md)

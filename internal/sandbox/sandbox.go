@@ -49,7 +49,7 @@ var transitions = map[State][]State{
 	Stopped:      {Starting, Restoring, Destroying, Queued},
 	Sleeping:     {Starting, Restoring, Destroying, Stopped, Queued},
 	Snapshotting: {Running, Error, Destroying},
-	Restoring:    {Starting, Stopped, Error, Destroying},
+	Restoring:    {Starting, Stopped, Sleeping, Error, Destroying},
 	Error:        {Starting, Destroying, Stopped},
 	Destroying:   {Destroyed, Error},
 	Destroyed:    {},
@@ -164,6 +164,7 @@ type Spec struct {
 	Scheduling Scheduling        `json:"scheduling"`
 	Labels     map[string]string `json:"labels,omitempty"`
 	Rosetta    bool              `json:"rosetta,omitempty"`
+	Source     *Source           `json:"source,omitempty"`
 }
 
 // Validate checks a spec after defaults have been applied.
@@ -249,4 +250,23 @@ func (sb *Sandbox) Transition(to State, reason string, now time.Time) error {
 	sb.StateReason = reason
 	sb.UpdatedAt = now
 	return nil
+}
+
+// Snapshot is a point-in-time copy of a sandbox's disks (and optionally its memory).
+type Snapshot struct {
+	ID        string    `json:"id"`
+	SandboxID string    `json:"sandboxId"`
+	Name      string    `json:"name,omitempty"`
+	OS        OS        `json:"os"`
+	Image     string    `json:"image"`
+	Resources Resources `json:"resources"`
+	// HasMemory: the snapshot includes saved machine state (restore in place only).
+	HasMemory bool      `json:"hasMemory"`
+	SizeBytes uint64    `json:"sizeBytes"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Source selects what a new sandbox's disk is created from (default: its image).
+type Source struct {
+	Snapshot string `json:"snapshot,omitempty"`
 }

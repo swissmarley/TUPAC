@@ -2,8 +2,8 @@
 
 This guide takes a Mac mini M1 (macOS 15+) from a fresh clone to running Linux and macOS
 sandboxes with the Phase 2 engine, and runs the validation spikes from RFC 0001 §17.
-Phase 2 has no daemon yet: the `tupac` CLI drives the engine directly ("local mode"), and VMs
-keep running in detached `tupac-vmm` processes between CLI invocations.
+Since Phase 3 the `tupac` CLI talks to the `tupacd` daemon: run `tupac up` after `tupac init`
+(see [api.md](api.md)). VMs run in detached `tupac-vmm` processes and survive daemon restarts.
 
 ## 1. Build
 
@@ -28,6 +28,7 @@ Virtualization.framework needs for NAT networking (no Apple-granted entitlement 
 tupac init --storage-root /Volumes/TupacData
 tupac doctor           # read the report
 tupac doctor --fix     # pmset (no sleep, auto-restart), Spotlight off, Time Machine exclusion
+tupac up               # start the daemon for this session (or: sudo tupac service install)
 ```
 
 Without an external disk, use a directory on the internal SSD, e.g.
@@ -82,7 +83,8 @@ tupac sandbox sleep mac1                               # frees the slot -> queue
 ```sh
 tupac sandbox create --image alpine:3.20 --name r1
 pkill -9 -f "tupac-vmm run --spec .*$(tupac sandbox get r1 | jq -r .id)"
-tupac status            # r1 -> error (vmm_lost); `tupac sandbox start r1` boots it again
+tupac status            # within 2 min r1 -> error (vmm_lost); `tupac sandbox start r1` boots it again
+tupac down && tupac up  # running VMs are re-adopted by the restarted daemon
 ```
 
 ## 6. Validation spikes

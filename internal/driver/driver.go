@@ -55,6 +55,19 @@ type NetworkChecker interface {
 	CheckNetwork(profile sandbox.NetworkProfile) error
 }
 
+// Snapshotter is implemented by drivers that can pause a running VM and save its memory
+// while keeping it running (used for consistent live snapshots).
+type Snapshotter interface {
+	Pause(ctx context.Context, sb *sandbox.Sandbox) error
+	Resume(ctx context.Context, sb *sandbox.Sandbox) error
+	// SaveState writes the machine state of a paused VM to path and leaves it paused.
+	SaveState(ctx context.Context, sb *sandbox.Sandbox, path string) error
+	// Disks lists the files that make up the sandbox's persistent state.
+	Disks(sb *sandbox.Sandbox) []string
+	// StatePath is where a saved machine state is resumed from on Start.
+	StatePath(sb *sandbox.Sandbox) string
+}
+
 // ExitInspector is implemented by drivers that record why a VM process exited.
 type ExitInspector interface {
 	LastExit(sb *sandbox.Sandbox) (code int, reason string, ok bool)

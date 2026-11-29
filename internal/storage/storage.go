@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/swissmarley/tupac/internal/platform"
 )
 
@@ -179,30 +181,64 @@ func SparseCopy(src, dst string) error {
 			os.Remove(dst)
 		}
 	}()
+	size := fi.Size()
 	buf := make([]byte, 64*1024)
-	var off int64
-	for {
-		n, rerr := io.ReadFull(in, buf)
-		if n > 0 {
-			if !allZero(buf[:n]) {
+	copyRange := func(start, end int64) error {
+		for off := start; off < end; {
+			n, rerr := in.ReadAt(buf[:min(int64(len(buf)), end-off)], off)
+			if n > 0 && !allZero(buf[:n]) {
 				if _, err := out.WriteAt(buf[:n], off); err != nil {
 					return err
 				}
 			}
 			off += int64(n)
+			if rerr == io.EOF {
+				return nil
+			}
+			if rerr != nil {
+				return rerr
+			}
 		}
-		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
-			break
-		}
-		if rerr != nil {
-			return rerr
-		}
+		return nil
 	}
+	// Walk only the allocated extents (SEEK_DATA/SEEK_HOLE); fall back to a full scan.
+	if segs, ok := dataSegments(in, size); ok {
+		for _, sg := range segs {
+			if err := copyRange(sg[0], sg[1]); err != nil {
+				return err
+			}
+		}
+	} else if err := copyRange(0, size); err != nil {
+		return err
+	}
+	off := size
 	if err := out.Truncate(off); err != nil {
 		return err
 	}
 	ok = true
 	return out.Close()
+}
+
+// dataSegments lists [start,end) ranges holding data, using SEEK_DATA/SEEK_HOLE.
+func dataSegments(f *os.File, size int64) ([][2]int64, bool) {
+	var segs [][2]int64
+	fd := int(f.Fd())
+	for off := int64(0); off < size; {
+		start, err := unix.Seek(fd, off, unix.SEEK_DATA)
+		if err != nil {
+			if errors.Is(err, unix.ENXIO) { // no more data
+				return segs, true
+			}
+			return nil, false
+		}
+		end, err := unix.Seek(fd, start, unix.SEEK_HOLE)
+		if err != nil {
+			return nil, false
+		}
+		segs = append(segs, [2]int64{start, end})
+		off = end
+	}
+	return segs, true
 }
 
 func allZero(b []byte) bool {

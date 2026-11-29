@@ -32,6 +32,7 @@ type Config struct {
 	Preview   Preview   `toml:"preview"`
 	Logging   Logging   `toml:"logging"`
 	VMM       VMM       `toml:"vmm"`
+	Guest     Guest     `toml:"guest"`
 
 	// Source is the file the configuration was loaded from ("" for defaults only).
 	Source string `toml:"-"`
@@ -42,6 +43,11 @@ type Server struct {
 	Listen     []string `toml:"listen"`
 	Role       string   `toml:"role"` // all | controller | worker
 	RuntimeDir string   `toml:"runtime_dir"`
+	// TLSCert/TLSKey enable HTTPS on TCP listeners (required for non-loopback addresses).
+	TLSCert string `toml:"tls_cert"`
+	TLSKey  string `toml:"tls_key"`
+	// RateLimit is API requests per second per key (0 = unlimited).
+	RateLimit float64 `toml:"rate_limit"`
 }
 
 // Storage configures the storage root (must be a single APFS volume).
@@ -127,6 +133,13 @@ type Logging struct {
 	Format string `toml:"format"` // json | text
 }
 
+// Guest locates guest-side binaries shipped with TUPAC.
+type Guest struct {
+	// DarwinAgent is the darwin/arm64 tupac-agent installed by `image seal`
+	// (default: tupac-agent-darwin-arm64 next to the tupac binaries).
+	DarwinAgent string `toml:"darwin_agent"`
+}
+
 // VMM locates the Swift tupac-vmm helper binary.
 type VMM struct {
 	Path string `toml:"path"`
@@ -140,6 +153,7 @@ func Default() Config {
 			Listen:     []string{"unix:///var/tupac/run/tupacd.sock", "127.0.0.1:7443"},
 			Role:       "all",
 			RuntimeDir: "/var/tupac/run",
+			RateLimit:  50,
 		},
 		Storage: Storage{
 			Root:       "/Volumes/TupacData",

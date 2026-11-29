@@ -452,6 +452,62 @@ func (d *Driver) Suspend(ctx context.Context, sb *sandbox.Sandbox) error {
 	return nil
 }
 
+func (d *Driver) control(sb *sandbox.Sandbox) (*vmm.Client, error) {
+	rec, err := d.record(sb)
+	if err != nil {
+		return nil, err
+	}
+	if err := vmm.Identify(rec); err != nil {
+		return nil, fmt.Errorf("%s: VM not running: %w", sb.ID, err)
+	}
+	return vmm.NewClient(d.paths(sb).Control), nil
+}
+
+// Pause implements driver.Snapshotter.
+func (d *Driver) Pause(ctx context.Context, sb *sandbox.Sandbox) error {
+	c, err := d.control(sb)
+	if err != nil {
+		return err
+	}
+	return c.Pause(ctx)
+}
+
+// Resume implements driver.Snapshotter.
+func (d *Driver) Resume(ctx context.Context, sb *sandbox.Sandbox) error {
+	c, err := d.control(sb)
+	if err != nil {
+		return err
+	}
+	return c.Resume(ctx)
+}
+
+// SaveState implements driver.Snapshotter. A VM paused by the caller stays paused after
+// saving (tupac-vmm only resumes VMs it paused itself).
+func (d *Driver) SaveState(ctx context.Context, sb *sandbox.Sandbox, path string) error {
+	c, err := d.control(sb)
+	if err != nil {
+		return err
+	}
+	c.Timeout = 5 * time.Minute
+	return c.Save(ctx, vmm.SaveParams{Path: path, ExitAfter: false})
+}
+
+// Disks implements driver.Snapshotter.
+func (d *Driver) Disks(sb *sandbox.Sandbox) []string {
+	dir := d.sbDir(sb)
+	files := []string{filepath.Join(dir, "disk.img")}
+	if d.GuestOS == sandbox.MacOS {
+		files = append(files, filepath.Join(dir, "aux.img"))
+		for _, tc := range sb.Spec.Toolchains {
+			files = append(files, filepath.Join(dir, "toolchain-"+tc+".img"))
+		}
+	}
+	return files
+}
+
+// StatePath implements driver.Snapshotter.
+func (d *Driver) StatePath(sb *sandbox.Sandbox) string { return d.statePath(sb) }
+
 // Destroy implements driver.Driver.
 func (d *Driver) Destroy(ctx context.Context, sb *sandbox.Sandbox) error {
 	if err := d.Stop(ctx, sb, true); err != nil {

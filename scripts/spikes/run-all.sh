@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Phase 2 validation spikes on a real Apple Silicon Mac (RFC 0001 §17).
-# Prerequisites: `make build`, `tupac init`, `tupac guest install`, a Linux image pulled.
+# Prerequisites: `make build`, `tupac init`, `tupac guest install`, `tupac up`.
 #
 #   scripts/spikes/run-all.sh [linux-image]
 #
@@ -46,12 +46,14 @@ else
   fail NET "no internet from guest (check console: tupac sandbox logs $id)"
 fi
 
-# S1: survive worker restart — the CLI process is gone, the VM must keep running.
+# S1 (CLI form): restarting the daemon must not touch running VMs; they are re-adopted.
 echo "== S1/adoption"
-if $TUPAC recover --json | python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if r.get("adopted") else 1)'; then
-  pass ADOPT "running VM re-adopted by a fresh process"
+$TUPAC down >/dev/null && $TUPAC up >/dev/null
+if [[ $($TUPAC sandbox get "$id" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])') == running ]] &&
+   $TUPAC sandbox exec "$id" -- true; then
+  pass ADOPT "VM kept running across a daemon restart and was re-adopted"
 else
-  fail ADOPT "VM not adopted"
+  fail ADOPT "VM not adopted after daemon restart"
 fi
 
 # S2: save/restore (sleep/wake) with NAT + vsock devices

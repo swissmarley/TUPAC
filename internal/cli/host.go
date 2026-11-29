@@ -9,10 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/swissmarley/tupac/internal/config"
 	"github.com/swissmarley/tupac/internal/doctor"
 	"github.com/swissmarley/tupac/internal/driver/vz"
-	"github.com/swissmarley/tupac/internal/engine"
 	"github.com/swissmarley/tupac/internal/image"
 	"github.com/swissmarley/tupac/internal/initsetup"
 	"github.com/swissmarley/tupac/internal/storage"
@@ -157,92 +155,4 @@ func defaultAgentPath(goos string) string {
 		}
 	}
 	return name
-}
-
-func (a *App) statusCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "status",
-		Short: "Show host capacity, macOS slots and sandboxes",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			e, err := a.openEngine(cmd.Context())
-			if err != nil {
-				return err
-			}
-			c, err := e.Capacity(cmd.Context())
-			if err != nil {
-				return err
-			}
-			list, err := e.List(false)
-			if err != nil {
-				return err
-			}
-			if a.g.jsonOut {
-				return a.printJSON(map[string]any{"capacity": c, "sandboxes": list})
-			}
-			fmt.Fprintf(a.Out, "host:        %d cores, %s RAM (%s schedulable), memory pressure %s, %s disk free\n",
-				c.Host.CPUs, config.ByteSize(c.Host.MemoryBytes).Human(), config.ByteSize(c.MemoryBudget).Human(), c.Host.Pressure, config.ByteSize(c.Host.DiskAvail).Human())
-			fmt.Fprintf(a.Out, "in use:      %d vCPU, %s RAM\n", c.Used.VCPUs, config.ByteSize(c.Used.MemoryBytes).Human())
-			slots := ""
-			for i := 0; i < c.Slots.Total; i++ {
-				switch {
-				case i < c.Slots.Used:
-					slots += "■"
-				case i < c.Slots.Used+c.Slots.Foreign:
-					slots += "▣"
-				default:
-					slots += "□"
-				}
-			}
-			fmt.Fprintf(a.Out, "macOS slots: %s  %d/%d used (%d by other tools), %d queued\n", slots, c.Slots.Used, c.Slots.Total, c.Slots.Foreign, c.Slots.Queued)
-			for _, d := range c.Drivers {
-				st := "available"
-				if !d.Available {
-					st = "unavailable: " + d.Reason
-				}
-				fmt.Fprintf(a.Out, "driver:      %-9s %s\n", d.Name, st)
-			}
-			fmt.Fprintln(a.Out)
-			printSandboxes(a.Out, list)
-			return nil
-		},
-	}
-}
-
-func (a *App) recoverCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "recover",
-		Short: "Reconcile state with running VMs (adopt, detect crashes, kill strays)",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := a.config()
-			if err != nil {
-				return err
-			}
-			e, err := engine.Open(cfg, a.logger())
-			if err != nil {
-				return err
-			}
-			rep, err := e.Recover(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return a.printJSON(rep)
-		},
-	}
-}
-
-func (a *App) gcCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "gc",
-		Short: "Destroy expired sandboxes, auto-sleep idle ones and empty the trash",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			e, err := a.openEngine(cmd.Context())
-			if err != nil {
-				return err
-			}
-			destroyed, slept := e.ReapExpired(cmd.Context())
-			trashed, _ := e.Storage.EmptyTrash(e.Cfg.Storage.TrashGrace.D())
-			pruned, _ := e.Store.PruneTombstones(7*24*3600*1e9, e.Now())
-			return a.printJSON(map[string]any{"destroyed": destroyed, "slept": slept, "trashDeleted": trashed, "tombstonesPruned": pruned})
-		},
-	}
 }

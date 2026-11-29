@@ -17,10 +17,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/swissmarley/tupac/internal/config"
-	"github.com/swissmarley/tupac/internal/engine"
 	"github.com/swissmarley/tupac/internal/logging"
 	"github.com/swissmarley/tupac/internal/sandbox"
 	"github.com/swissmarley/tupac/internal/version"
+	"github.com/swissmarley/tupac/pkg/client"
 )
 
 type globals struct {
@@ -28,15 +28,17 @@ type globals struct {
 	logLevel   string
 	jsonOut    bool
 	verbose    bool
+	host       string
+	token      string
 }
 
 // App holds shared CLI state.
 type App struct {
-	g      globals
-	Out    io.Writer
-	Err    io.Writer
-	cfg    *config.Config
-	engine *engine.Engine
+	g   globals
+	Out io.Writer
+	Err io.Writer
+	cfg *config.Config
+	api *client.Client
 }
 
 // NewRoot builds the command tree.
@@ -54,10 +56,13 @@ func NewRoot() *cobra.Command {
 	root.PersistentFlags().StringVar(&app.g.logLevel, "log-level", "", "log level: debug|info|warn|error (default warn, info with -v)")
 	root.PersistentFlags().BoolVar(&app.g.jsonOut, "json", false, "machine-readable JSON output")
 	root.PersistentFlags().BoolVarP(&app.g.verbose, "verbose", "v", false, "verbose logging")
+	root.PersistentFlags().StringVar(&app.g.host, "host", "", "API endpoint: unix:///path.sock or http(s)://host:port (default: $TUPAC_HOST, then the local daemon socket)")
+	root.PersistentFlags().StringVar(&app.g.token, "token", "", "API key (default: $TUPAC_TOKEN, then ~/.config/tupac/credentials)")
 
 	root.AddCommand(
-		app.versionCmd(), app.doctorCmd(), app.initCmd(), app.guestCmd(), app.imageCmd(),
-		app.sandboxCmd(), app.statusCmd(), app.recoverCmd(), app.gcCmd(),
+		app.versionCmd(), app.doctorCmd(), app.initCmd(), app.guestCmd(), app.upCmd(), app.downCmd(), app.serviceCmd(),
+		app.statusCmd(), app.imageCmd(), app.sandboxCmd(), app.snapshotCmd(), app.processCmd(), app.keyCmd(),
+		app.eventsCmd(), app.panicCmd(),
 	)
 	return root
 }
@@ -85,9 +90,22 @@ func (e exitError) Error() string { return fmt.Sprintf("exit status %d", e.code)
 func printError(w io.Writer, err error) {
 	if p, ok := sandbox.AsProblem(err); ok {
 		fmt.Fprintf(w, "error: %s (HTTP %d, %s)\n", p.Error(), p.Status, p.URI())
-		if p.RetryAfter > 0 {
-			fmt.Fprintf(w, "       retry after %s, or create with --queue to wait for capacity\n", p.RetryAfter)
+		return
+	}
+	var ae *client.Error
+	if errors.As(err, &ae) {
+		fmt.Fprintln(w, "error:", ae.Error())
+		if ae.RetryAfter > 0 && (strings.HasSuffix(ae.Type, "-exhausted") || strings.HasSuffix(ae.Type, "foreign-macos-vm")) {
+			fmt.Fprintf(w, "       retry after %s, or create with --queue to wait for capacity\n", ae.RetryAfter)
 		}
+		if ae.Status == 401 {
+			fmt.Fprintln(w, "       pass --token / $TUPAC_TOKEN, or use the local daemon socket as the daemon's user")
+		}
+		return
+	}
+	if errors.Is(err, errNoDaemon) {
+		fmt.Fprintln(w, "error:", err)
+		fmt.Fprintln(w, "       start it with `tupac up` (or `sudo tupac service install`)")
 		return
 	}
 	fmt.Fprintln(w, "error:", err)
@@ -114,30 +132,6 @@ func (a *App) config() (config.Config, error) {
 	}
 	a.cfg = &c
 	return c, nil
-}
-
-// openEngine loads config, opens the engine and reconciles state (cheap and idempotent).
-func (a *App) openEngine(ctx context.Context) (*engine.Engine, error) {
-	if a.engine != nil {
-		return a.engine, nil
-	}
-	cfg, err := a.config()
-	if err != nil {
-		return nil, err
-	}
-	e, err := engine.Open(cfg, a.logger())
-	if err != nil {
-		return nil, err
-	}
-	rep, err := e.Recover(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("recover: %w", err)
-	}
-	if len(rep.Crashed)+len(rep.StrayKilled)+len(rep.Interrupted) > 0 && !a.g.jsonOut {
-		fmt.Fprintf(a.Err, "note: recovered state (crashed: %v, interrupted: %v, stray vmm killed: %v)\n", rep.Crashed, rep.Interrupted, rep.StrayKilled)
-	}
-	a.engine = e
-	return e, nil
 }
 
 func (a *App) printJSON(v any) error {

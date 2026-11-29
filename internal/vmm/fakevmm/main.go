@@ -188,6 +188,9 @@ func (f *fake) handle(r req) (any, func()) {
 		if err := os.WriteFile(p.Path, []byte("fake-saved-state"), 0o600); err != nil {
 			return err, nil
 		}
+		if !p.ExitAfter {
+			return map[string]any{}, nil // keep running (live snapshot)
+		}
 		f.set(vmm.StateStopped)
 		return map[string]any{}, func() { time.Sleep(50 * time.Millisecond); f.exit(vmm.ExitSaved, "saved", "") }
 	default:
