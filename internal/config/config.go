@@ -1,0 +1,328 @@
+// Package config defines TUPAC's configuration schema, defaults, loading and validation.
+//
+// Precedence (highest first): explicit flags (applied by callers) > TUPAC_* environment
+// variables > configuration file > built-in defaults.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// MacOSMaxSlotsHardLimit is Apple's per-host limit of concurrently running macOS guests.
+const MacOSMaxSlotsHardLimit = 2
+
+// SystemConfigPath is where `tupac init` writes the daemon configuration.
+const SystemConfigPath = "/Library/Application Support/TUPAC/tupac.toml"
+
+// Config is the full TUPAC configuration.
+type Config struct {
+	Server    Server    `toml:"server"`
+	Storage   Storage   `toml:"storage"`
+	Images    Images    `toml:"images"`
+	Compute   Compute   `toml:"compute"`
+	Resources Resources `toml:"resources"`
+	Network   Network   `toml:"network"`
+	Tailscale Tailscale `toml:"tailscale"`
+	Preview   Preview   `toml:"preview"`
+	Logging   Logging   `toml:"logging"`
+	VMM       VMM       `toml:"vmm"`
+
+	// Source is the file the configuration was loaded from ("" for defaults only).
+	Source string `toml:"-"`
+}
+
+// Server configures listeners and the process role.
+type Server struct {
+	Listen     []string `toml:"listen"`
+	Role       string   `toml:"role"` // all | controller | worker
+	RuntimeDir string   `toml:"runtime_dir"`
+}
+
+// Storage configures the storage root (must be a single APFS volume).
+type Storage struct {
+	Root              string   `toml:"root"`
+	MinFree           ByteSize `toml:"min_free"`
+	AllowedMountRoots []string `toml:"allowed_mount_roots"`
+	TrashGrace        Duration `toml:"trash_grace"`
+	// AllowCopyFallback permits byte copies when the volume cannot make CoW clones.
+	// Development only (e.g. Linux CI); production requires APFS.
+	AllowCopyFallback bool `toml:"allow_copy_fallback"`
+}
+
+// Images configures the local image cache.
+type Images struct {
+	KeepBlobs    *bool    `toml:"keep_blobs"` // nil = auto (false when the volume is < 500 GB)
+	MaxCacheSize ByteSize `toml:"max_cache_size"`
+}
+
+// Compute groups per-OS compute settings.
+type Compute struct {
+	MacOS MacOS `toml:"macos"`
+	Linux Linux `toml:"linux"`
+}
+
+// MacOS configures macOS guests.
+type MacOS struct {
+	MaxSlots      int      `toml:"max_slots"`
+	DefaultCPU    int      `toml:"default_cpu"`
+	DefaultMemory ByteSize `toml:"default_memory"`
+	DefaultDisk   ByteSize `toml:"default_disk"`
+}
+
+// Linux configures Linux microVMs.
+type Linux struct {
+	DefaultCPU    int        `toml:"default_cpu"`
+	DefaultMemory ByteSize   `toml:"default_memory"`
+	DefaultDisk   ByteSize   `toml:"default_disk"`
+	WarmPool      []PoolSpec `toml:"warm_pool"`
+	KernelPath    string     `toml:"kernel_path"`    // default: <root>/tupac/images/guest/current/vmlinux
+	InitramfsPath string     `toml:"initramfs_path"` // default: <root>/tupac/images/guest/current/initramfs.cpio.gz
+	BootTimeout   Duration   `toml:"boot_timeout"`
+}
+
+// PoolSpec describes one warm-pool class.
+type PoolSpec struct {
+	Image  string   `toml:"image"`
+	CPU    int      `toml:"cpu"`
+	Memory ByteSize `toml:"memory"`
+	Size   int      `toml:"size"`
+}
+
+// Resources configures host admission control.
+type Resources struct {
+	MemoryReserve    ByteSize `toml:"memory_reserve"` // effective reserve is max(this, 20% of RAM)
+	OvercommitCPU    float64  `toml:"overcommit_cpu"`
+	OvercommitMemory float64  `toml:"overcommit_memory"`
+}
+
+// Network configures default sandbox networking.
+type Network struct {
+	DefaultProfile string `toml:"default_profile"` // isolated | internet-only | bridge
+	// AllowUnenforced lets internet-only sandboxes run with plain NAT until the Phase 4
+	// netstack enforces egress policy. Development only: LAN access is NOT blocked.
+	AllowUnenforced bool `toml:"allow_unenforced"`
+}
+
+// Tailscale configures tailnet integration.
+type Tailscale struct {
+	Mode     string `toml:"mode"` // tsnet | host | off
+	Hostname string `toml:"hostname"`
+}
+
+// Preview configures preview URL routing.
+type Preview struct {
+	Mode       string `toml:"mode"` // internal-ca | acme | tailnet-path
+	BaseDomain string `toml:"base_domain"`
+}
+
+// Logging configures structured logs.
+type Logging struct {
+	Level  string `toml:"level"`  // debug | info | warn | error
+	Format string `toml:"format"` // json | text
+}
+
+// VMM locates the Swift tupac-vmm helper binary.
+type VMM struct {
+	Path string `toml:"path"`
+}
+
+// Default returns the built-in defaults, tuned for the reference host
+// (Mac mini M1, 16 GB, 250 GB) as described in RFC 0001 §2.1.
+func Default() Config {
+	return Config{
+		Server: Server{
+			Listen:     []string{"unix:///var/tupac/run/tupacd.sock", "127.0.0.1:7443"},
+			Role:       "all",
+			RuntimeDir: "/var/tupac/run",
+		},
+		Storage: Storage{
+			Root:       "/Volumes/TupacData",
+			MinFree:    25 * GiB,
+			TrashGrace: Duration(24 * 60 * 60 * 1e9),
+		},
+		Images: Images{MaxCacheSize: 80 * GiB},
+		Compute: Compute{
+			MacOS: MacOS{MaxSlots: 2, DefaultCPU: 4, DefaultMemory: 4 * GiB, DefaultDisk: 80 * GiB},
+			Linux: Linux{
+				DefaultCPU: 1, DefaultMemory: 1 * GiB, DefaultDisk: 10 * GiB,
+				BootTimeout: Duration(30 * 1e9),
+			},
+		},
+		Resources: Resources{MemoryReserve: 3584 * MiB, OvercommitCPU: 2.0, OvercommitMemory: 1.0},
+		Network:   Network{DefaultProfile: "internet-only"},
+		Tailscale: Tailscale{Mode: "tsnet", Hostname: "tupac"},
+		Preview:   Preview{Mode: "internal-ca", BaseDomain: "tupac.internal"},
+		Logging:   Logging{Level: "info", Format: "json"},
+	}
+}
+
+// DefaultUser returns defaults for running unprivileged without `tupac init`
+// (development mode): everything lives under the user's home directory.
+func DefaultUser() Config {
+	c := Default()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = os.TempDir()
+	}
+	c.Storage.Root = filepath.Join(home, ".tupac")
+	// Unix socket paths are limited to 104 bytes on macOS, so keep the runtime dir short.
+	c.Server.RuntimeDir = filepath.Join("/tmp", fmt.Sprintf("tupac-%d", os.Getuid()))
+	c.Server.Listen = []string{"unix://" + filepath.Join(c.Server.RuntimeDir, "tupacd.sock"), "127.0.0.1:7443"}
+	c.Logging.Format = "text"
+	return c
+}
+
+// CandidatePaths returns configuration file locations in lookup order.
+func CandidatePaths() []string {
+	var paths []string
+	if p := os.Getenv("TUPAC_CONFIG"); p != "" {
+		paths = append(paths, p)
+	}
+	paths = append(paths, SystemConfigPath)
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, filepath.Join(home, ".config", "tupac", "tupac.toml"))
+	}
+	return paths
+}
+
+// Load loads configuration. If explicitPath is non-empty it must exist; otherwise the
+// first existing candidate path is used, falling back to user-mode defaults.
+func Load(explicitPath string) (Config, error) {
+	if explicitPath != "" {
+		return LoadFile(explicitPath, Default())
+	}
+	for _, p := range CandidatePaths() {
+		if _, err := os.Stat(p); err == nil {
+			base := Default()
+			if p != SystemConfigPath {
+				base = DefaultUser()
+			}
+			return LoadFile(p, base)
+		}
+	}
+	c := DefaultUser()
+	applyEnv(&c)
+	return c, c.Validate()
+}
+
+// LoadFile decodes the TOML file at path on top of base.
+func LoadFile(path string, base Config) (Config, error) {
+	c := base
+	md, err := toml.DecodeFile(path, &c)
+	if err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	if undec := md.Undecoded(); len(undec) > 0 {
+		keys := make([]string, 0, len(undec))
+		for _, k := range undec {
+			keys = append(keys, k.String())
+		}
+		return Config{}, fmt.Errorf("config %s: unknown keys: %s", path, strings.Join(keys, ", "))
+	}
+	c.Source = path
+	applyEnv(&c)
+	return c, c.Validate()
+}
+
+func applyEnv(c *Config) {
+	if v := os.Getenv("TUPAC_STORAGE_ROOT"); v != "" {
+		c.Storage.Root = v
+	}
+	if v := os.Getenv("TUPAC_RUNTIME_DIR"); v != "" {
+		c.Server.RuntimeDir = v
+	}
+	if v := os.Getenv("TUPAC_LOG_LEVEL"); v != "" {
+		c.Logging.Level = v
+	}
+	if v := os.Getenv("TUPAC_VMM_PATH"); v != "" {
+		c.VMM.Path = v
+	}
+}
+
+// Validate checks invariants and normalizes values (e.g. clamps macOS slots to 2).
+func (c *Config) Validate() error {
+	var errs []error
+	if c.Compute.MacOS.MaxSlots > MacOSMaxSlotsHardLimit {
+		c.Compute.MacOS.MaxSlots = MacOSMaxSlotsHardLimit
+	}
+	if c.Compute.MacOS.MaxSlots < 0 {
+		errs = append(errs, errors.New("compute.macos.max_slots must be >= 0"))
+	}
+	if !filepath.IsAbs(c.Storage.Root) {
+		errs = append(errs, fmt.Errorf("storage.root must be absolute, got %q", c.Storage.Root))
+	}
+	if !filepath.IsAbs(c.Server.RuntimeDir) {
+		errs = append(errs, fmt.Errorf("server.runtime_dir must be absolute, got %q", c.Server.RuntimeDir))
+	} else if n := len(filepath.Join(c.Server.RuntimeDir, "sbx-0000000000", "agent.sock")); n > 100 {
+		errs = append(errs, fmt.Errorf("server.runtime_dir too long: socket paths would be %d bytes (macOS limit 104)", n))
+	}
+	switch c.Server.Role {
+	case "all", "controller", "worker":
+	default:
+		errs = append(errs, fmt.Errorf("server.role must be all|controller|worker, got %q", c.Server.Role))
+	}
+	switch c.Network.DefaultProfile {
+	case "isolated", "internet-only", "bridge":
+	default:
+		errs = append(errs, fmt.Errorf("network.default_profile must be isolated|internet-only|bridge, got %q", c.Network.DefaultProfile))
+	}
+	switch c.Tailscale.Mode {
+	case "tsnet", "host", "off":
+	default:
+		errs = append(errs, fmt.Errorf("tailscale.mode must be tsnet|host|off, got %q", c.Tailscale.Mode))
+	}
+	switch c.Preview.Mode {
+	case "internal-ca", "acme", "tailnet-path":
+	default:
+		errs = append(errs, fmt.Errorf("preview.mode must be internal-ca|acme|tailnet-path, got %q", c.Preview.Mode))
+	}
+	if c.Resources.OvercommitCPU < 1 || c.Resources.OvercommitMemory < 1 {
+		errs = append(errs, errors.New("resources.overcommit_* must be >= 1.0"))
+	}
+	if c.Compute.MacOS.DefaultCPU < 1 || c.Compute.Linux.DefaultCPU < 1 {
+		errs = append(errs, errors.New("compute.*.default_cpu must be >= 1"))
+	}
+	for i, p := range c.Compute.Linux.WarmPool {
+		if p.Image == "" || p.CPU < 1 || p.Memory < 128*MiB || p.Size < 0 {
+			errs = append(errs, fmt.Errorf("compute.linux.warm_pool[%d] invalid", i))
+		}
+	}
+	for _, r := range c.Storage.AllowedMountRoots {
+		if !filepath.IsAbs(r) {
+			errs = append(errs, fmt.Errorf("storage.allowed_mount_roots entry %q must be absolute", r))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// EffectiveMemoryReserve returns max(configured reserve, 20% of total host memory).
+func (c *Config) EffectiveMemoryReserve(hostTotal uint64) uint64 {
+	r := uint64(c.Resources.MemoryReserve)
+	if fifth := hostTotal / 5; fifth > r {
+		r = fifth
+	}
+	return r
+}
+
+// KeepBlobs resolves the images.keep_blobs auto setting against a volume size.
+func (c *Config) KeepBlobs(volumeSize uint64) bool {
+	if c.Images.KeepBlobs != nil {
+		return *c.Images.KeepBlobs
+	}
+	return volumeSize >= 500e9
+}
+
+// Encode renders the configuration as TOML.
+func (c Config) Encode() ([]byte, error) {
+	var sb strings.Builder
+	if err := toml.NewEncoder(&sb).Encode(c); err != nil {
+		return nil, err
+	}
+	return []byte(sb.String()), nil
+}

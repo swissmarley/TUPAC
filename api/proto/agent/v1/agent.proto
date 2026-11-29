@@ -1,0 +1,193 @@
+// Host <-> guest agent protocol. Transport: gRPC (HTTP/2) over virtio-vsock, bridged on the
+// host to a Unix socket by tupac-vmm. The guest is untrusted: the host validates and
+// size-limits everything it receives.
+syntax = "proto3";
+
+package tupac.agent.v1;
+
+option go_package = "github.com/swissmarley/tupac/api/gen/agent/v1;agentv1";
+
+service Agent {
+  // Info returns static guest information; also used as the readiness probe.
+  rpc Info(InfoRequest) returns (InfoResponse);
+  // Configure applies per-sandbox identity (hostname, default env/user/cwd).
+  rpc Configure(ConfigureRequest) returns (ConfigureResponse);
+  // Exec runs a process. The first client message must be `start`.
+  rpc Exec(stream ExecClientMsg) returns (stream ExecServerMsg);
+
+  rpc Stat(PathRequest) returns (FileInfo);
+  rpc ListDir(PathRequest) returns (ListDirResponse);
+  rpc ReadFile(ReadFileRequest) returns (stream Chunk);
+  // WriteFile: the first message must be `header`, followed by `data` chunks.
+  rpc WriteFile(stream WriteFileMsg) returns (WriteFileResponse);
+  rpc Mkdir(MkdirRequest) returns (Empty);
+  rpc Remove(RemoveRequest) returns (Empty);
+  rpc Rename(RenameRequest) returns (Empty);
+
+  rpc Stats(Empty) returns (StatsResponse);
+  // ResizeFS grows the root filesystem to fill its (already enlarged) block device.
+  rpc ResizeFS(Empty) returns (ResizeFSResponse);
+  // Shutdown syncs filesystems and powers the guest off (or reboots).
+  rpc Shutdown(ShutdownRequest) returns (Empty);
+}
+
+message Empty {}
+
+message InfoRequest {}
+
+message InfoResponse {
+  string agent_version = 1;
+  string os = 2;           // "linux" | "darwin"
+  string os_release = 3;   // e.g. "Ubuntu 24.04.1 LTS" or "macOS 15.5"
+  string kernel = 4;
+  string arch = 5;
+  string hostname = 6;
+  int64 boot_time_unix = 7;
+  uint32 cpus = 8;
+  uint64 memory_bytes = 9;
+  bool pid1 = 10;          // agent is (or is supervised by) PID 1
+  repeated string ip_addresses = 11;
+}
+
+message ConfigureRequest {
+  string hostname = 1;
+  map<string, string> env = 2;  // defaults merged into every exec
+  string default_user = 3;
+  string default_cwd = 4;
+  string sandbox_id = 5;
+}
+
+message ConfigureResponse {}
+
+message ExecStart {
+  repeated string argv = 1;
+  map<string, string> env = 2;
+  string cwd = 3;
+  string user = 4;
+  bool tty = 5;
+  uint32 rows = 6;
+  uint32 cols = 7;
+  int64 timeout_ms = 8;  // 0 = no timeout
+  // When true the command runs through the user's login shell: ["/bin/sh", "-lc", argv[0]].
+  bool shell = 9;
+}
+
+message Resize {
+  uint32 rows = 1;
+  uint32 cols = 2;
+}
+
+message ExecClientMsg {
+  oneof msg {
+    ExecStart start = 1;
+    bytes stdin = 2;
+    bool stdin_eof = 3;
+    Resize resize = 4;
+    int32 signal = 5;  // POSIX signal number
+  }
+}
+
+message ExitStatus {
+  int32 code = 1;      // exit code, or -1 if killed by a signal
+  int32 signal = 2;    // terminating signal, 0 if none
+  bool timed_out = 3;
+  string error = 4;    // set when the process could not be started
+}
+
+message ExecServerMsg {
+  oneof msg {
+    int32 started_pid = 1;
+    bytes stdout = 2;
+    bytes stderr = 3;
+    ExitStatus exit = 4;
+  }
+}
+
+message PathRequest {
+  string path = 1;
+}
+
+message FileInfo {
+  string name = 1;
+  string path = 2;
+  int64 size = 3;
+  uint32 mode = 4;   // Unix permission and type bits (os.FileMode)
+  int64 mtime_unix = 5;
+  bool is_dir = 6;
+  bool is_symlink = 7;
+  string link_target = 8;
+  uint32 uid = 9;
+  uint32 gid = 10;
+}
+
+message ListDirResponse {
+  repeated FileInfo entries = 1;
+  bool truncated = 2;
+}
+
+message ReadFileRequest {
+  string path = 1;
+  int64 offset = 2;
+  int64 length = 3;  // 0 = to end
+}
+
+message Chunk {
+  bytes data = 1;
+}
+
+message WriteFileHeader {
+  string path = 1;
+  uint32 mode = 2;        // 0 = 0644
+  bool mkdirs = 3;        // create parent directories
+  bool overwrite = 4;     // fail if the file exists and this is false
+  string owner = 5;       // optional user name to chown to
+}
+
+message WriteFileMsg {
+  oneof msg {
+    WriteFileHeader header = 1;
+    bytes data = 2;
+  }
+}
+
+message WriteFileResponse {
+  int64 bytes_written = 1;
+}
+
+message MkdirRequest {
+  string path = 1;
+  uint32 mode = 2;
+  bool parents = 3;
+}
+
+message RemoveRequest {
+  string path = 1;
+  bool recursive = 2;
+}
+
+message RenameRequest {
+  string from = 1;
+  string to = 2;
+  bool overwrite = 3;
+}
+
+message StatsResponse {
+  double load1 = 1;
+  double load5 = 2;
+  double load15 = 3;
+  uint64 mem_total = 4;
+  uint64 mem_available = 5;
+  uint64 disk_total = 6;
+  uint64 disk_free = 7;
+  uint32 processes = 8;
+  int64 uptime_sec = 9;
+}
+
+message ResizeFSResponse {
+  bool resized = 1;
+  string message = 2;
+}
+
+message ShutdownRequest {
+  bool reboot = 1;
+}
