@@ -22,8 +22,12 @@ import (
 	"github.com/swissmarley/tupac/internal/config"
 	"github.com/swissmarley/tupac/internal/engine"
 	"github.com/swissmarley/tupac/internal/events"
+	"github.com/swissmarley/tupac/internal/netstack"
+	"github.com/swissmarley/tupac/internal/pki"
+	"github.com/swissmarley/tupac/internal/proxy"
 	"github.com/swissmarley/tupac/internal/state"
 	"github.com/swissmarley/tupac/internal/storage"
+	"github.com/swissmarley/tupac/internal/tailscale"
 )
 
 // Daemon is a running tupacd.
@@ -36,11 +40,26 @@ type Daemon struct {
 	Auth   *auth.Service
 	API    *api.Server
 
+	// Network (Phase 4).
+	Net        *netstack.Manager
+	PKI        *pki.Authority
+	ACME       *pki.ACME
+	TS         tailscale.Node
+	Proxy      *proxy.Server
+	staticCert *tls.Certificate
+
+	mu        sync.Mutex
 	servers   []*http.Server
 	listeners []net.Listener
+	previewLs []net.Listener
+	dnsConns  []net.PacketConn
+	pending   []pendingListener
 	unlock    func()
-	// Addrs are the bound listener addresses (useful with port 0 in tests).
+	// Addrs are the bound API listener addresses (useful with port 0 in tests).
 	Addrs []string
+	// PreviewAddrs and DNSAddrs are the local preview proxy and DNS listener addresses.
+	PreviewAddrs []string
+	DNSAddrs     []string
 }
 
 // Options customize New (tests).
@@ -79,17 +98,21 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*Daemon, error) {
 	}
 	d.Bus = events.New(d.Store, log)
 	d.Engine.Events = d.Bus
-	if opt.Configure != nil {
-		opt.Configure(d.Engine)
-	}
 	if d.Auth, err = auth.NewService(d.Store, filepath.Join(l.State(), "pepper")); err != nil {
 		return nil, err
+	}
+	if err := d.setupNetwork(); err != nil {
+		return nil, err
+	}
+	if opt.Configure != nil {
+		opt.Configure(d.Engine)
 	}
 	if cfg.Guest.DarwinAgent == "" {
 		cfg.Guest.DarwinAgent = siblingBinary("tupac-agent-darwin-arm64")
 	}
 	d.Cfg = cfg
 	d.API = api.New(d.Engine, d.Auth, d.Bus, d.Store, cfg, log)
+	d.wireAPI(d.API)
 	d.Engine.RestoreKillSwitch()
 	rep, err := d.Engine.Recover(context.Background())
 	if err != nil {
@@ -158,6 +181,10 @@ func (d *Daemon) Listen() error {
 	for _, spec := range d.Cfg.Server.Listen {
 		var l net.Listener
 		var err error
+		if port, ok := tailnetPort(spec); ok {
+			d.pending = append(d.pending, pendingListener{"api", port})
+			continue
+		}
 		switch {
 		case strings.HasPrefix(spec, "unix://"):
 			path := strings.TrimPrefix(spec, "unix://")
@@ -192,7 +219,7 @@ func (d *Daemon) Listen() error {
 		d.listeners = append(d.listeners, l)
 		d.Addrs = append(d.Addrs, l.Addr().Network()+"://"+l.Addr().String())
 	}
-	return nil
+	return d.listenNetwork()
 }
 
 // Serve serves all listeners and runs maintenance loops until ctx is cancelled, then shuts
@@ -204,20 +231,28 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		}
 	}
 	h := d.API.Handler()
-	errc := make(chan error, len(d.listeners))
-	for _, l := range d.listeners {
-		srv := &http.Server{Handler: h, ConnContext: api.ConnContext, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	errc := make(chan error, len(d.listeners)+len(d.previewLs)+8)
+	track := func(srv *http.Server, l net.Listener) {
+		d.mu.Lock()
 		d.servers = append(d.servers, srv)
-		go func(l net.Listener) {
-			if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		d.mu.Unlock()
+		go func() {
+			if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 				errc <- err
 			}
-		}(l)
+		}()
+	}
+	for _, l := range d.listeners {
+		track(&http.Server{Handler: h, ConnContext: api.ConnContext, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}, l)
 		d.Log.Info("listening", "addr", l.Addr().Network()+"://"+l.Addr().String())
 	}
 	var wg sync.WaitGroup
 	loopCtx, stopLoops := context.WithCancel(ctx)
 	defer stopLoops()
+	d.serveNetwork(loopCtx, h, track)
+	for _, a := range d.PreviewAddrs {
+		d.Log.Info("listening", "addr", "tcp://"+a, "role", "preview")
+	}
 	d.startLoops(loopCtx, &wg)
 
 	var err error
@@ -229,7 +264,10 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	stopLoops()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	for _, s := range d.servers {
+	d.mu.Lock()
+	servers := append([]*http.Server(nil), d.servers...)
+	d.mu.Unlock()
+	for _, s := range servers {
 		_ = s.Shutdown(shutCtx)
 	}
 	wg.Wait()
@@ -244,10 +282,14 @@ func (d *Daemon) Close() {
 	for _, l := range d.listeners {
 		l.Close()
 	}
+	for _, l := range d.previewLs {
+		l.Close()
+	}
 	d.close()
 }
 
 func (d *Daemon) close() {
+	d.closeNetwork()
 	if d.Store != nil {
 		d.Store.Close()
 	}

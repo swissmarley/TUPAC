@@ -27,10 +27,10 @@ func toSandbox(sb *sandbox.Sandbox) types.Sandbox {
 		ID: sb.ID, Name: sp.Name, OS: string(sp.OS), State: string(sb.State), StateReason: sb.StateReason,
 		DesiredState: string(sb.DesiredState), Image: sp.Image,
 		Resources:  types.Resources{CPU: sp.Resources.CPU, MemoryMiB: sp.Resources.MemoryMiB, DiskGiB: sp.Resources.DiskGiB},
-		Network:    types.Network{Profile: string(sp.Network.Profile)},
+		Network:    types.Network{Profile: string(sp.Network.Profile), Egress: toEgress(sp.Network.Egress)},
 		Toolchains: sp.Toolchains, Labels: sp.Labels, Rosetta: sp.Rosetta,
 		Lifecycle: types.Lifecycle{TTL: types.Duration(sp.Lifecycle.TTL), AutoSleepAfter: types.Duration(sp.Lifecycle.AutoSleepAfter),
-			RestartPolicy: sp.Lifecycle.RestartPolicy},
+			RestartPolicy: sp.Lifecycle.RestartPolicy, WakeOnRequest: sp.Lifecycle.WakeOnRequest},
 		Scheduling: types.Scheduling{OnCapacity: sp.Scheduling.OnCapacity, QueueTimeout: types.Duration(sp.Scheduling.QueueTimeout),
 			Priority: sp.Scheduling.Priority},
 		GuestIP: sb.GuestIP, NodeID: sb.NodeID, CreatedAt: sb.CreatedAt.UTC(), UpdatedAt: sb.UpdatedAt.UTC(),
@@ -53,10 +53,10 @@ func fromCreate(req types.CreateSandboxRequest) sandbox.Spec {
 	sp := sandbox.Spec{
 		Name: req.Name, Image: req.Image, OS: sandbox.OS(req.OS),
 		Resources:  sandbox.Resources{CPU: req.Resources.CPU, MemoryMiB: req.Resources.MemoryMiB, DiskGiB: req.Resources.DiskGiB},
-		Network:    sandbox.Network{Profile: sandbox.NetworkProfile(req.Network.Profile)},
+		Network:    sandbox.Network{Profile: sandbox.NetworkProfile(req.Network.Profile), Egress: fromEgress(req.Network.Egress)},
 		Toolchains: req.Toolchains, Env: req.Env, Labels: req.Labels, Rosetta: req.Rosetta,
 		Lifecycle: sandbox.Lifecycle{TTL: req.Lifecycle.TTL.D(), AutoSleepAfter: req.Lifecycle.AutoSleepAfter.D(),
-			RestartPolicy: req.Lifecycle.RestartPolicy},
+			RestartPolicy: req.Lifecycle.RestartPolicy, WakeOnRequest: req.Lifecycle.WakeOnRequest},
 		Scheduling: sandbox.Scheduling{OnCapacity: req.Scheduling.OnCapacity, QueueTimeout: req.Scheduling.QueueTimeout.D(),
 			Priority: req.Scheduling.Priority},
 	}
@@ -66,7 +66,28 @@ func fromCreate(req types.CreateSandboxRequest) sandbox.Spec {
 	if req.Source != nil && req.Source.Snapshot != "" {
 		sp.Source = &sandbox.Source{Snapshot: req.Source.Snapshot}
 	}
+	for _, p := range req.Previews {
+		sp.Previews = append(sp.Previews, sandbox.PreviewSpec{Port: p.Port, Access: p.Access})
+	}
 	return sp
+}
+
+func toEgress(e sandbox.Egress) *types.Egress {
+	if len(e.Allow)+len(e.Deny) == 0 && !e.LogConnections {
+		return nil
+	}
+	return &types.Egress{Allow: e.Allow, Deny: e.Deny, LogConnections: e.LogConnections}
+}
+
+func fromEgress(e *types.Egress) sandbox.Egress {
+	if e == nil {
+		return sandbox.Egress{}
+	}
+	return sandbox.Egress{Allow: e.Allow, Deny: e.Deny, LogConnections: e.LogConnections}
+}
+
+func toPreview(p *sandbox.Preview) types.Preview {
+	return types.Preview{ID: p.ID, SandboxID: p.SandboxID, Port: p.Port, Access: p.Access, Hostname: p.Hostname, URL: p.URL, CreatedAt: p.CreatedAt.UTC()}
 }
 
 func toSnapshot(sn *sandbox.Snapshot) types.Snapshot {

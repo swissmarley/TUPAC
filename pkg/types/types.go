@@ -57,7 +57,63 @@ type Resources struct {
 
 // Network configures sandbox networking.
 type Network struct {
-	Profile string `json:"profile,omitempty"` // isolated | internet-only | bridge
+	Profile string  `json:"profile,omitempty"` // isolated | internet-only | bridge
+	Egress  *Egress `json:"egress,omitempty"`
+}
+
+// Egress refines a profile with rules: CIDRs ("10.1.2.0/24"), IPs, domains
+// ("pypi.org", "*.github.com") optionally with ":port". Deny wins over allow; an allow list
+// turns the profile into "only these". Applied live when patched.
+type Egress struct {
+	Allow          []string `json:"allow,omitempty"`
+	Deny           []string `json:"deny,omitempty"`
+	LogConnections bool     `json:"logConnections,omitempty"`
+}
+
+// PreviewSpec requests a preview of a guest port.
+type PreviewSpec struct {
+	Port   int    `json:"port"`
+	Access string `json:"access,omitempty"` // private (default) | tailnet | public
+}
+
+// Preview is an HTTPS URL routed to a guest port.
+type Preview struct {
+	ID        string    `json:"id"`
+	SandboxID string    `json:"sandboxId"`
+	Port      int       `json:"port"`
+	Access    string    `json:"access"`
+	Hostname  string    `json:"hostname"`
+	URL       string    `json:"url"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// PreviewList lists previews.
+type PreviewList struct {
+	Items []Preview `json:"items"`
+}
+
+// PreviewLink is a one-time login link that opens a private preview in a browser.
+type PreviewLink struct {
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// ListeningPort is a TCP port listening inside a sandbox.
+type ListeningPort struct {
+	Port     int    `json:"port"`
+	Address  string `json:"address"`
+	Protocol string `json:"protocol"`
+	PID      int    `json:"pid,omitempty"`
+	Process  string `json:"process,omitempty"`
+	// Reachable: bound to a non-loopback address, so a preview can reach it.
+	Reachable bool `json:"reachable"`
+	// Preview is the URL of this port's preview, if one exists.
+	Preview string `json:"preview,omitempty"`
+}
+
+// PortList lists listening ports.
+type PortList struct {
+	Items []ListeningPort `json:"items"`
 }
 
 // Mount is a virtio-fs share.
@@ -73,6 +129,8 @@ type Lifecycle struct {
 	TTL            Duration `json:"ttl,omitempty"`
 	AutoSleepAfter Duration `json:"autoSleepAfter,omitempty"`
 	RestartPolicy  string   `json:"restartPolicy,omitempty"`
+	// WakeOnRequest (default true): preview traffic starts a sleeping/stopped sandbox.
+	WakeOnRequest *bool `json:"wakeOnRequest,omitempty"`
 }
 
 // Scheduling configures capacity behaviour.
@@ -102,6 +160,7 @@ type CreateSandboxRequest struct {
 	Labels     map[string]string `json:"labels,omitempty"`
 	Rosetta    bool              `json:"rosetta,omitempty"`
 	Source     *Source           `json:"source,omitempty"`
+	Previews   []PreviewSpec     `json:"previews,omitempty"`
 }
 
 // Sandbox is a sandbox as returned by the API. Environment values are never returned
@@ -143,10 +202,21 @@ type SandboxList struct {
 // removed.
 type PatchSandboxRequest struct {
 	Labels    map[string]string `json:"labels,omitempty"`
-	Lifecycle *struct {
-		TTL            *Duration `json:"ttl,omitempty"`
-		AutoSleepAfter *Duration `json:"autoSleepAfter,omitempty"`
-	} `json:"lifecycle,omitempty"`
+	Lifecycle *LifecyclePatch   `json:"lifecycle,omitempty"`
+	// Network.Egress replaces the egress rules (applied live); the profile cannot change.
+	Network *NetworkPatch `json:"network,omitempty"`
+}
+
+// LifecyclePatch updates lifecycle settings; nil fields are unchanged.
+type LifecyclePatch struct {
+	TTL            *Duration `json:"ttl,omitempty"`
+	AutoSleepAfter *Duration `json:"autoSleepAfter,omitempty"`
+	WakeOnRequest  *bool     `json:"wakeOnRequest,omitempty"`
+}
+
+// NetworkPatch updates network settings.
+type NetworkPatch struct {
+	Egress *Egress `json:"egress,omitempty"`
 }
 
 // ExecRequest is the body of POST /v1/sandboxes/{id}/exec.

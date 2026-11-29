@@ -67,7 +67,7 @@ func TestSandboxCRUD(t *testing.T) {
 	if n, _ := s.PruneTombstones(time.Hour, now.Add(2*time.Hour)); n != 1 {
 		t.Fatalf("pruned %d", n)
 	}
-	if v, _ := s.SchemaVersion(); v != 1 {
+	if v, _ := s.SchemaVersion(); v != 2 {
 		t.Fatalf("schema version %d", v)
 	}
 }

@@ -30,6 +30,7 @@ tags:
   - name: exec
   - name: files
   - name: snapshots
+  - name: networking
 
 paths:
   /v1/health:
@@ -430,6 +431,68 @@ paths:
       responses:
         "204": { description: "Deleted" }
 
+  /v1/ca.crt:
+    get:
+      tags: [networking]
+      summary: Internal preview CA certificate (no authentication)
+      description: Name-constrained root (preview.mode = internal-ca) that `tupac ca install` trusts. Public by design — it is a certificate, not a secret.
+      security: []
+      responses:
+        "200": { description: "PEM certificate", content: { application/x-pem-file: { schema: { type: string } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+  /v1/sandboxes/{id}/ports:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [networking]
+      summary: TCP ports listening inside the sandbox
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/PortList" } } } }
+  /v1/sandboxes/{id}/previews:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [networking]
+      summary: List previews
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/PreviewList" } } } }
+    post:
+      tags: [networking]
+      summary: Expose a guest port as an HTTPS preview URL
+      description: "Scope preview:write; access public additionally requires admin. One preview per port (409 otherwise)."
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PreviewSpec" } } } }
+      responses:
+        "201": { description: "Created", content: { application/json: { schema: { $ref: "#/components/schemas/Preview" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+  /v1/sandboxes/{id}/previews/{previewId}:
+    parameters: [{ $ref: "#/components/parameters/ID" }, { name: previewId, in: path, required: true, schema: { type: string } }]
+    delete:
+      tags: [networking]
+      summary: Delete a preview
+      responses:
+        "204": { description: "Deleted" }
+  /v1/sandboxes/{id}/previews/{previewId}/link:
+    parameters: [{ $ref: "#/components/parameters/ID" }, { name: previewId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [networking]
+      summary: One-time browser login link for a private preview (valid 5 minutes, single use)
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/PreviewLink" } } } }
+  /v1/sandboxes/{id}/port-forward/ws:
+    parameters: [{ $ref: "#/components/parameters/ID" }, { name: port, in: query, required: true, schema: { type: integer, minimum: 1, maximum: 65535 } }]
+    get:
+      tags: [networking]
+      summary: Raw TCP tunnel to a guest port over WebSocket (binary messages)
+      description: Opens no host port; the connection originates inside the sandbox's own virtual network. Wakes a sleeping sandbox.
+      responses:
+        "101": { description: "Switching Protocols" }
+  /v1/sandboxes/{id}/vnc/ws:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [networking]
+      summary: VNC (Screen Sharing, RFB) tunnel to a macOS sandbox over WebSocket (subprotocol "binary", noVNC-compatible)
+      responses:
+        "101": { description: "Switching Protocols" }
+
 components:
   securitySchemes:
     bearer:
@@ -461,7 +524,51 @@ components:
       properties: { cpu: { type: integer }, memoryMiB: { type: integer }, diskGiB: { type: integer } }
     Network:
       type: object
-      properties: { profile: { type: string, enum: [isolated, internet-only, bridge] } }
+      properties:
+        profile: { type: string, enum: [isolated, internet-only, bridge] }
+        egress: { $ref: "#/components/schemas/Egress" }
+    Egress:
+      type: object
+      description: "Rules are CIDRs, IPs or domains (\"pypi.org\", \"*.github.com\"), optionally with :port. Deny wins; an allow list means only these."
+      properties:
+        allow: { type: array, items: { type: string } }
+        deny: { type: array, items: { type: string } }
+        logConnections: { type: boolean }
+    PreviewSpec:
+      type: object
+      required: [port]
+      properties:
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        access: { type: string, enum: [private, tailnet, public], default: private }
+    Preview:
+      type: object
+      properties:
+        id: { type: string }
+        sandboxId: { type: string }
+        port: { type: integer }
+        access: { type: string, enum: [private, tailnet, public] }
+        hostname: { type: string }
+        url: { type: string, format: uri }
+        createdAt: { type: string, format: date-time }
+    PreviewList:
+      type: object
+      properties: { items: { type: array, items: { $ref: "#/components/schemas/Preview" } } }
+    PreviewLink:
+      type: object
+      properties: { url: { type: string, format: uri }, expiresAt: { type: string, format: date-time } }
+    ListeningPort:
+      type: object
+      properties:
+        port: { type: integer }
+        address: { type: string }
+        protocol: { type: string, enum: [tcp, tcp6] }
+        pid: { type: integer }
+        process: { type: string }
+        reachable: { type: boolean, description: "Bound to a non-loopback address (previews can reach it)" }
+        preview: { type: string, format: uri }
+    PortList:
+      type: object
+      properties: { items: { type: array, items: { $ref: "#/components/schemas/ListeningPort" } } }
     Mount:
       type: object
       required: [target]
@@ -472,6 +579,7 @@ components:
         ttl: { $ref: "#/components/schemas/Duration" }
         autoSleepAfter: { $ref: "#/components/schemas/Duration" }
         restartPolicy: { type: string, enum: [never, on-failure, always] }
+        wakeOnRequest: { type: boolean, default: true, description: "Preview traffic starts a sleeping or stopped sandbox" }
     Scheduling:
       type: object
       properties:
@@ -494,6 +602,7 @@ components:
         labels: { type: object, additionalProperties: { type: string } }
         rosetta: { type: boolean }
         source: { type: object, properties: { snapshot: { type: string } } }
+        previews: { type: array, items: { $ref: "#/components/schemas/PreviewSpec" } }
     Sandbox:
       type: object
       required: [id, os, state, image]
@@ -527,7 +636,8 @@ components:
       type: object
       properties:
         labels: { type: object, additionalProperties: { type: string }, description: "Empty value removes a label" }
-        lifecycle: { type: object, properties: { ttl: { $ref: "#/components/schemas/Duration" }, autoSleepAfter: { $ref: "#/components/schemas/Duration" } } }
+        lifecycle: { type: object, properties: { ttl: { $ref: "#/components/schemas/Duration" }, autoSleepAfter: { $ref: "#/components/schemas/Duration" }, wakeOnRequest: { type: boolean } } }
+        network: { type: object, properties: { egress: { $ref: "#/components/schemas/Egress" } }, description: "Replaces egress rules, applied to the running VM immediately" }
     ExecRequest:
       type: object
       properties:

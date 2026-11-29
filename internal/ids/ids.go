@@ -19,6 +19,7 @@ const randLen = 10
 const (
 	Sandbox  = "sbx"
 	Snapshot = "snp"
+	Preview  = "prv"
 	Image    = "img"
 	Volume   = "vol"
 	Node     = "node"

@@ -459,6 +459,7 @@ func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec) (*sandbox.Sand
 	if sb.State == sandbox.Queued {
 		e.Log.Info("sandbox queued", "sandbox", sb.ID, "reason", sb.StateReason)
 	}
+	e.createSpecPreviews(sb)
 	return sb, img, nil
 }
 
@@ -739,6 +740,7 @@ func (e *Engine) Destroy(ctx context.Context, idOrName string) (*sandbox.Sandbox
 	if _, err := e.Storage.MoveToTrash(e.Storage.Layout.Sandbox(sb.ID)); err != nil {
 		return sb, err
 	}
+	e.dropPreviews(sb.ID)
 	err = e.locked(func() error {
 		_ = sb.Transition(sandbox.Destroyed, "", e.Now().UTC())
 		e.releaseSlot(ctx, sb)

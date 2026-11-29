@@ -95,6 +95,11 @@ func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request, p *auth.P
 		return sandbox.ErrInvalid(errors.New("image or source.snapshot is required"))
 	}
 	spec := fromCreate(req)
+	for _, pv := range spec.Previews {
+		if pv.Access == sandbox.AccessPublic && !p.Has(auth.ScopeAdmin) {
+			return forbidden("public previews require the admin scope")
+		}
+	}
 	// Restricted keys can only create sandboxes inside their own selector.
 	for k, v := range p.Selector {
 		if cur, ok := spec.Labels[k]; ok && cur != v {
@@ -272,11 +277,20 @@ func (s *Server) patchSandbox(w http.ResponseWriter, r *http.Request, p *auth.Pr
 			if lc.AutoSleepAfter != nil {
 				sb.Spec.Lifecycle.AutoSleepAfter = lc.AutoSleepAfter.D()
 			}
+			if lc.WakeOnRequest != nil {
+				v := *lc.WakeOnRequest
+				sb.Spec.Lifecycle.WakeOnRequest = &v
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if req.Network != nil && req.Network.Egress != nil {
+		if sb, err = s.Engine.UpdateEgress(sb.ID, fromEgress(req.Network.Egress)); err != nil {
+			return err
+		}
 	}
 	return writeJSON(w, http.StatusOK, toSandbox(sb))
 }

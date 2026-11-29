@@ -62,4 +62,7 @@ func (s *Server) registerRoutes() {
 	s.handle("GET", "/v1/snapshots", auth.ScopeSandboxRead, s.listSnapshots)
 	s.handle("GET", "/v1/snapshots/{id}", auth.ScopeSandboxRead, s.getSnapshot)
 	s.handle("DELETE", "/v1/snapshots/{id}", auth.ScopeSnapshotWrite, s.deleteSnapshot)
+
+	// Networking, previews, remote access
+	s.registerNetworkRoutes()
 }

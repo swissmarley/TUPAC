@@ -72,7 +72,7 @@ func TestNormalizeRef(t *testing.T) {
 		"ubuntu:24.04":          "index.docker.io/library/ubuntu:24.04",
 		"acme/app":              "index.docker.io/acme/app:latest",
 		"ghcr.io/o/r:1":         "ghcr.io/o/r:1",
-		"localhost:5000/x":      "localhost:5000/x", // ggcr keeps this implicit tag implicit
+		"localhost:5000/x":      "localhost:5000/x:latest",
 		"local/macos-15:latest": "index.docker.io/local/macos-15:latest",
 	}
 	for in, want := range cases {

@@ -34,6 +34,7 @@ const (
 	Agent_Remove_FullMethodName    = "/tupac.agent.v1.Agent/Remove"
 	Agent_Rename_FullMethodName    = "/tupac.agent.v1.Agent/Rename"
 	Agent_Stats_FullMethodName     = "/tupac.agent.v1.Agent/Stats"
+	Agent_ListPorts_FullMethodName = "/tupac.agent.v1.Agent/ListPorts"
 	Agent_ResizeFS_FullMethodName  = "/tupac.agent.v1.Agent/ResizeFS"
 	Agent_Shutdown_FullMethodName  = "/tupac.agent.v1.Agent/Shutdown"
 )
@@ -57,6 +58,8 @@ type AgentClient interface {
 	Remove(ctx context.Context, in *RemoveRequest, opts ...grpc.CallOption) (*Empty, error)
 	Rename(ctx context.Context, in *RenameRequest, opts ...grpc.CallOption) (*Empty, error)
 	Stats(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*StatsResponse, error)
+	// ListPorts reports TCP sockets listening inside the guest (for previews).
+	ListPorts(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ListPortsResponse, error)
 	// ResizeFS grows the root filesystem to fill its (already enlarged) block device.
 	ResizeFS(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ResizeFSResponse, error)
 	// Shutdown syncs filesystems and powers the guest off (or reboots).
@@ -196,6 +199,16 @@ func (c *agentClient) Stats(ctx context.Context, in *Empty, opts ...grpc.CallOpt
 	return out, nil
 }
 
+func (c *agentClient) ListPorts(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ListPortsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListPortsResponse)
+	err := c.cc.Invoke(ctx, Agent_ListPorts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *agentClient) ResizeFS(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*ResizeFSResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ResizeFSResponse)
@@ -235,6 +248,8 @@ type AgentServer interface {
 	Remove(context.Context, *RemoveRequest) (*Empty, error)
 	Rename(context.Context, *RenameRequest) (*Empty, error)
 	Stats(context.Context, *Empty) (*StatsResponse, error)
+	// ListPorts reports TCP sockets listening inside the guest (for previews).
+	ListPorts(context.Context, *Empty) (*ListPortsResponse, error)
 	// ResizeFS grows the root filesystem to fill its (already enlarged) block device.
 	ResizeFS(context.Context, *Empty) (*ResizeFSResponse, error)
 	// Shutdown syncs filesystems and powers the guest off (or reboots).
@@ -281,6 +296,9 @@ func (UnimplementedAgentServer) Rename(context.Context, *RenameRequest) (*Empty,
 }
 func (UnimplementedAgentServer) Stats(context.Context, *Empty) (*StatsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Stats not implemented")
+}
+func (UnimplementedAgentServer) ListPorts(context.Context, *Empty) (*ListPortsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListPorts not implemented")
 }
 func (UnimplementedAgentServer) ResizeFS(context.Context, *Empty) (*ResizeFSResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ResizeFS not implemented")
@@ -478,6 +496,24 @@ func _Agent_Stats_Handler(srv interface{}, ctx context.Context, dec func(interfa
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Agent_ListPorts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).ListPorts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_ListPorts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).ListPorts(ctx, req.(*Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Agent_ResizeFS_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(Empty)
 	if err := dec(in); err != nil {
@@ -552,6 +588,10 @@ var Agent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Stats",
 			Handler:    _Agent_Stats_Handler,
+		},
+		{
+			MethodName: "ListPorts",
+			Handler:    _Agent_ListPorts_Handler,
 		},
 		{
 			MethodName: "ResizeFS",

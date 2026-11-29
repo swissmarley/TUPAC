@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"runtime/debug"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	"github.com/swissmarley/tupac/internal/image"
 	"github.com/swissmarley/tupac/internal/sandbox"
 	"github.com/swissmarley/tupac/internal/state"
+	"github.com/swissmarley/tupac/internal/tailscale"
 )
 
 // IdemStore persists idempotency records (implemented by state.SQLiteStore).
@@ -47,6 +49,12 @@ type Server struct {
 	Started time.Time
 	// RateLimit is requests per second per principal (burst 4x); 0 disables limiting.
 	RateLimit float64
+	// Previews issues one-time preview login links (nil: preview links unavailable).
+	Previews PreviewLinker
+	// CACert returns the internal CA certificate (nil unless preview.mode = internal-ca).
+	CACert func() []byte
+	// WhoIs maps tailnet callers without an API key to scopes (cfg tailscale.identities).
+	WhoIs func(ctx context.Context, remoteAddr string) (*tailscale.Identity, error)
 
 	mux      *http.ServeMux
 	routes   []Route
@@ -241,6 +249,8 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			r = r.WithContext(auth.WithPrincipal(r.Context(), p))
 		} else if uid, ok := r.Context().Value(ctxPeer{}).(int); ok && (uid == 0 || uid == os.Geteuid()) {
 			r = r.WithContext(auth.WithPrincipal(r.Context(), auth.LocalPrincipal(uid)))
+		} else if p := s.tailnetPrincipal(r); p != nil {
+			r = r.WithContext(auth.WithPrincipal(r.Context(), p))
 		}
 		if h, ok := r.Context().Value(ctxCaller{}).(*callerHolder); ok {
 			if p := auth.FromContext(r.Context()); p != nil {
@@ -249,6 +259,37 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// tailnetPrincipal maps a tailnet caller's identity (login or tags) to configured scopes.
+func (s *Server) tailnetPrincipal(r *http.Request) *auth.Principal {
+	if s.WhoIs == nil || len(s.Cfg.Tailscale.Identities) == 0 {
+		return nil
+	}
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || !tailscale.IsTailnetAddr(ap.Addr()) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	id, err := s.WhoIs(ctx, r.RemoteAddr)
+	if err != nil {
+		return nil
+	}
+	var scopes []string
+	name := ""
+	for _, k := range id.Keys() {
+		if sc, ok := s.Cfg.Tailscale.Identities[k]; ok && k != "" {
+			scopes = append(scopes, sc...)
+			if name == "" {
+				name = k
+			}
+		}
+	}
+	if len(scopes) == 0 {
+		return nil
+	}
+	return &auth.Principal{Name: "tailnet:" + name, Scopes: scopes}
 }
 
 // ServeHTTP implements http.Handler.

@@ -29,6 +29,7 @@ const (
 	ScopeFilesRead     = "files:read"
 	ScopeFilesWrite    = "files:write"
 	ScopeSnapshotWrite = "snapshot:write"
+	ScopePreviewWrite  = "preview:write"
 	ScopeImageRead     = "image:read"
 	ScopeImageWrite    = "image:write"
 	ScopeNodeRead      = "node:read"
@@ -39,7 +40,7 @@ const (
 
 // AllScopes lists every valid scope.
 var AllScopes = []string{ScopeSandboxRead, ScopeSandboxWrite, ScopeSandboxExec, ScopeFilesRead, ScopeFilesWrite,
-	ScopeSnapshotWrite, ScopeImageRead, ScopeImageWrite, ScopeNodeRead, ScopeNodeAdmin, ScopeKeyAdmin, ScopeAdmin}
+	ScopeSnapshotWrite, ScopePreviewWrite, ScopeImageRead, ScopeImageWrite, ScopeNodeRead, ScopeNodeAdmin, ScopeKeyAdmin, ScopeAdmin}
 
 // Principal is an authenticated caller.
 type Principal struct {

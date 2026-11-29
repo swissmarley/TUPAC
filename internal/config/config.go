@@ -125,12 +125,46 @@ type Network struct {
 type Tailscale struct {
 	Mode     string `toml:"mode"` // tsnet | host | off
 	Hostname string `toml:"hostname"`
+	// AuthKeyFile holds a tailnet auth key for the first tsnet login (tsnet mode).
+	AuthKeyFile string `toml:"auth_key_file"`
+	// StateDir keeps the tsnet node identity (default <storage>/tupac/state/tsnet).
+	StateDir string `toml:"state_dir"`
+	// ControlURL selects a non-default coordination server (e.g. Headscale).
+	ControlURL string `toml:"control_url"`
+	// Identities maps tailnet login names ("alice@example.com") or tags ("tag:ci") to API
+	// scopes for callers without an API key (RFC 0001 §8.6).
+	Identities map[string][]string `toml:"identities"`
 }
 
 // Preview configures preview URL routing.
 type Preview struct {
 	Mode       string `toml:"mode"` // internal-ca | acme | tailnet-path
 	BaseDomain string `toml:"base_domain"`
+	// Listen are the preview proxy listeners: "host:port" or "tailscale:port" (the tailnet
+	// address, in tsnet or host mode).
+	Listen []string `toml:"listen"`
+	// URLPort is the port preview URLs carry (0 = 443 with Tailscale, else the first
+	// local listener's port).
+	URLPort int `toml:"url_port"`
+	// DNSListen serves A/AAAA records for *.<base_domain> (internal-ca and acme modes).
+	DNSListen []string `toml:"dns_listen"`
+	// CertFile/KeyFile override the certificate (any mode), e.g. an operator wildcard cert.
+	CertFile string `toml:"cert_file"`
+	KeyFile  string `toml:"key_file"`
+	// SessionTTL is the lifetime of the browser session a one-time preview link grants.
+	SessionTTL Duration `toml:"session_ttl"`
+	ACME       ACME     `toml:"acme"`
+}
+
+// ACME configures DNS-01 wildcard certificates (preview.mode = "acme").
+type ACME struct {
+	Email string `toml:"email"`
+	// Provider is the DNS provider for DNS-01 ("cloudflare").
+	Provider string `toml:"provider"`
+	// TokenEnv names the environment variable holding the provider API token.
+	TokenEnv string `toml:"token_env"`
+	// Directory is the ACME directory URL (default Let's Encrypt production).
+	Directory string `toml:"directory"`
 }
 
 // Logging configures structured logs.
@@ -177,8 +211,14 @@ func Default() Config {
 		Resources: Resources{MemoryReserve: 3584 * MiB, OvercommitCPU: 2.0, OvercommitMemory: 1.0},
 		Network:   Network{DefaultProfile: "internet-only", Mode: "netstack"},
 		Tailscale: Tailscale{Mode: "tsnet", Hostname: "tupac"},
-		Preview:   Preview{Mode: "internal-ca", BaseDomain: "tupac.internal"},
-		Logging:   Logging{Level: "info", Format: "json"},
+		Preview: Preview{
+			Mode: "internal-ca", BaseDomain: "tupac.internal",
+			Listen:     []string{"127.0.0.1:8443", "tailscale:443"},
+			DNSListen:  []string{"127.0.0.1:5353", "tailscale:53"},
+			SessionTTL: Duration(12 * 60 * 60 * 1e9),
+			ACME:       ACME{Provider: "cloudflare", TokenEnv: "CLOUDFLARE_API_TOKEN"},
+		},
+		Logging: Logging{Level: "info", Format: "json"},
 	}
 }
 
@@ -308,6 +348,19 @@ func (c *Config) Validate() error {
 	case "internal-ca", "acme", "tailnet-path":
 	default:
 		errs = append(errs, fmt.Errorf("preview.mode must be internal-ca|acme|tailnet-path, got %q", c.Preview.Mode))
+	}
+	c.Preview.BaseDomain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Preview.BaseDomain), "."))
+	if c.Preview.Mode != "tailnet-path" && (c.Preview.BaseDomain == "" || !strings.Contains(c.Preview.BaseDomain, ".")) {
+		errs = append(errs, fmt.Errorf("preview.base_domain must be a domain with at least two labels, got %q", c.Preview.BaseDomain))
+	}
+	if c.Preview.Mode == "acme" && (c.Preview.ACME.Email == "" || c.Preview.ACME.Provider != "cloudflare") {
+		errs = append(errs, errors.New("preview.acme needs email and provider = \"cloudflare\""))
+	}
+	if (c.Preview.CertFile == "") != (c.Preview.KeyFile == "") {
+		errs = append(errs, errors.New("preview.cert_file and preview.key_file must be set together"))
+	}
+	if c.Preview.SessionTTL <= 0 {
+		c.Preview.SessionTTL = Duration(12 * 60 * 60 * 1e9)
 	}
 	if c.Resources.OvercommitCPU < 1 || c.Resources.OvercommitMemory < 1 {
 		errs = append(errs, errors.New("resources.overcommit_* must be >= 1.0"))

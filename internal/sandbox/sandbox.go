@@ -148,7 +148,13 @@ type Lifecycle struct {
 	TTL            time.Duration `json:"ttl,omitempty"`
 	AutoSleepAfter time.Duration `json:"autoSleepAfter,omitempty"`
 	RestartPolicy  string        `json:"restartPolicy,omitempty"` // never | on-failure | always
+	// WakeOnRequest starts a sleeping/stopped sandbox when a preview request arrives
+	// (nil = true).
+	WakeOnRequest *bool `json:"wakeOnRequest,omitempty"`
 }
+
+// Wakes reports whether preview traffic wakes the sandbox.
+func (l Lifecycle) Wakes() bool { return l.WakeOnRequest == nil || *l.WakeOnRequest }
 
 // Scheduling configures capacity behaviour.
 type Scheduling struct {
@@ -174,11 +180,21 @@ type Spec struct {
 	Labels     map[string]string `json:"labels,omitempty"`
 	Rosetta    bool              `json:"rosetta,omitempty"`
 	Source     *Source           `json:"source,omitempty"`
+	// Previews are created together with the sandbox.
+	Previews []PreviewSpec `json:"previews,omitempty"`
 }
 
 // Validate checks a spec after defaults have been applied.
 func (s *Spec) Validate() error {
 	var errs []error
+	for i := range s.Previews {
+		if s.Previews[i].Access == "" {
+			s.Previews[i].Access = AccessPrivate
+		}
+		if err := s.Previews[i].Validate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if strings.TrimSpace(s.Image) == "" {
 		errs = append(errs, errors.New("image is required"))
 	}
@@ -272,6 +288,42 @@ type Snapshot struct {
 	// HasMemory: the snapshot includes saved machine state (restore in place only).
 	HasMemory bool      `json:"hasMemory"`
 	SizeBytes uint64    `json:"sizeBytes"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Preview access modes.
+const (
+	AccessPrivate = "private" // API key, one-time-link session cookie or mapped tailnet identity
+	AccessTailnet = "tailnet" // any client connecting over the tailnet (or loopback)
+	AccessPublic  = "public"  // no auth (still only on TUPAC's own listeners)
+)
+
+// PreviewSpec requests a preview of a guest port.
+type PreviewSpec struct {
+	Port   int    `json:"port"`
+	Access string `json:"access,omitempty"`
+}
+
+// Validate checks a preview spec (after defaults).
+func (p PreviewSpec) Validate() error {
+	if p.Port < 1 || p.Port > 65535 {
+		return fmt.Errorf("preview port %d out of range", p.Port)
+	}
+	switch p.Access {
+	case AccessPrivate, AccessTailnet, AccessPublic:
+		return nil
+	}
+	return fmt.Errorf("preview access must be private, tailnet or public, got %q", p.Access)
+}
+
+// Preview exposes one guest port through the preview proxy.
+type Preview struct {
+	ID        string    `json:"id"`
+	SandboxID string    `json:"sandboxId"`
+	Port      int       `json:"port"`
+	Access    string    `json:"access"`
+	Hostname  string    `json:"hostname"`
+	URL       string    `json:"url"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 

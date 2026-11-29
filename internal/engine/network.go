@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"os"
 
 	"github.com/swissmarley/tupac/internal/netstack"
@@ -98,3 +100,8 @@ func (e *Engine) UpdateEgress(idOrName string, eg sandbox.Egress) (*sandbox.Sand
 }
 
 func mkdirRuntime(dir string) error { return os.MkdirAll(dir, 0o700) }
+
+// DialGuest implements GuestDialer.
+func (n *NetstackNetwork) DialGuest(ctx context.Context, id string, port uint16) (net.Conn, error) {
+	return n.M.DialGuest(ctx, id, port)
+}

@@ -238,3 +238,71 @@ func (s *SQLiteStore) PurgeIdem(before time.Time) error {
 	_, err := s.DB.Exec(`DELETE FROM idempotency WHERE created_at < ?`, ts(before))
 	return err
 }
+
+// ErrConflict is returned when a unique constraint would be violated.
+var ErrConflict = errors.New("conflict")
+
+// SavePreview inserts a preview; one preview per (sandbox, port).
+func (s *SQLiteStore) SavePreview(p *sandbox.Preview) error {
+	doc, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(`INSERT INTO previews(id, sandbox_id, port, access, created_at, doc) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET access=excluded.access, doc=excluded.doc`, p.ID, p.SandboxID, p.Port, p.Access, ts(p.CreatedAt), string(doc))
+	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+		return fmt.Errorf("%w: sandbox %s already has a preview for port %d", ErrConflict, p.SandboxID, p.Port)
+	}
+	return err
+}
+
+// GetPreview loads a preview by ID.
+func (s *SQLiteStore) GetPreview(id string) (*sandbox.Preview, error) {
+	var doc string
+	err := s.DB.QueryRow(`SELECT doc FROM previews WHERE id = ?`, id).Scan(&doc)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: preview %s", ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var p sandbox.Preview
+	return &p, json.Unmarshal([]byte(doc), &p)
+}
+
+// ListPreviews lists previews, optionally for one sandbox, by port.
+func (s *SQLiteStore) ListPreviews(sandboxID string) ([]*sandbox.Preview, error) {
+	q, args := `SELECT doc FROM previews`, []any{}
+	if sandboxID != "" {
+		q, args = q+` WHERE sandbox_id = ?`, append(args, sandboxID)
+	}
+	rows, err := s.DB.Query(q+` ORDER BY sandbox_id, port`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*sandbox.Preview
+	for rows.Next() {
+		var doc string
+		if err := rows.Scan(&doc); err != nil {
+			return nil, err
+		}
+		var p sandbox.Preview
+		if err := json.Unmarshal([]byte(doc), &p); err != nil {
+			return nil, err
+		}
+		out = append(out, &p)
+	}
+	return out, rows.Err()
+}
+
+// DeletePreviews removes one preview (id != "") or all previews of a sandbox.
+func (s *SQLiteStore) DeletePreviews(sandboxID, id string) error {
+	var err error
+	if id != "" {
+		_, err = s.DB.Exec(`DELETE FROM previews WHERE id = ? AND sandbox_id = ?`, id, sandboxID)
+	} else {
+		_, err = s.DB.Exec(`DELETE FROM previews WHERE sandbox_id = ?`, sandboxID)
+	}
+	return err
+}

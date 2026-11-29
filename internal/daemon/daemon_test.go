@@ -88,6 +88,10 @@ func newConfig(t *testing.T) config.Config {
 	cfg.Server.RateLimit = 0
 	cfg.VMM.Path = fakeVMM
 	cfg.Compute.Linux.DefaultDisk = config.GiB
+	cfg.Tailscale.Mode = "off"
+	cfg.Preview.Listen = []string{"127.0.0.1:0"}
+	cfg.Preview.DNSListen = []string{"127.0.0.1:0"}
+	cfg.Preview.URLPort = 443
 	return cfg
 }
 
@@ -395,10 +399,7 @@ func TestSandboxLifecycleExecFilesOverAPI(t *testing.T) {
 	}
 	ttl := types.Duration(time.Hour)
 	patched, err := c.PatchSandbox(ctx(t), sb.ID, types.PatchSandboxRequest{Labels: map[string]string{"team": "core"},
-		Lifecycle: &struct {
-			TTL            *types.Duration `json:"ttl,omitempty"`
-			AutoSleepAfter *types.Duration `json:"autoSleepAfter,omitempty"`
-		}{TTL: &ttl}})
+		Lifecycle: &types.LifecyclePatch{TTL: &ttl}})
 	if err != nil || patched.Labels["team"] != "core" || patched.ExpiresAt == nil {
 		t.Fatalf("patch %+v %v", patched, err)
 	}

@@ -94,4 +94,3 @@ func (f *fake) startGuestNet() (*guestsim.Guest, error) {
 	go func() { _ = (&http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}).Serve(l) }()
 	return g, nil
 }
-
