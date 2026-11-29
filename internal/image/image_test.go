@@ -68,12 +68,12 @@ func TestAppleLZ4RejectsGarbage(t *testing.T) {
 
 func TestNormalizeRef(t *testing.T) {
 	cases := map[string]string{
-		"ubuntu":                 "docker.io/library/ubuntu:latest",
-		"ubuntu:24.04":           "docker.io/library/ubuntu:24.04",
-		"acme/app":               "docker.io/acme/app:latest",
-		"ghcr.io/o/r:1":          "ghcr.io/o/r:1",
-		"localhost:5000/x":       "localhost:5000/x:latest",
-		"ghcr.io/o/r@sha256:abc": "ghcr.io/o/r@sha256:abc",
+		"ubuntu":                "index.docker.io/library/ubuntu:latest",
+		"ubuntu:24.04":          "index.docker.io/library/ubuntu:24.04",
+		"acme/app":              "index.docker.io/acme/app:latest",
+		"ghcr.io/o/r:1":         "ghcr.io/o/r:1",
+		"localhost:5000/x":      "localhost:5000/x", // ggcr keeps this implicit tag implicit
+		"local/macos-15:latest": "index.docker.io/local/macos-15:latest",
 	}
 	for in, want := range cases {
 		if got := NormalizeRef(in); got != want {

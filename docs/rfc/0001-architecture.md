@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft r2 — parameters confirmed, awaiting go-ahead for Phase 2 |
+| **Status** | r3 — Phase 2 implemented (engine, drivers, agent, CLI); awaiting validation on the Mac |
 | **Scope** | Whole system: compute, control plane, networking, storage, host ops, clustering |
 | **Targets** | macOS 15+ on Apple Silicon (`arm64`); feature-detected extras on macOS 26+ |
 | **Supersedes** | — |
@@ -81,7 +81,7 @@ blob retention), not the architecture: the same code scales up to larger Macs by
 | Bridged networking requires the restricted `com.apple.vm.networking` entitlement | `bridge` profile = full-trust NAT (netstack or `VZNATNetworkDeviceAttachment`); true L2 bridging only for self-built binaries carrying an Apple-granted entitlement |
 | `com.apple.security.virtualization` entitlement required | `tupac-vmm` is signed with it (ad-hoc for dev builds, Developer ID + notarization for releases); `doctor` verifies the signature |
 | `clonefile` works only within one APFS volume | Images, sandboxes, snapshots and volumes all live under one storage root; `doctor` checks `VOL_CAP_INT_CLONE` with a real probe clone |
-| Unix socket `sun_path` limit is 104 bytes on macOS | Runtime sockets live under a short fixed dir (`/var/run/tupac/<10-char-id>/`), never under the (long) storage path |
+| Unix socket `sun_path` limit is 104 bytes on macOS | Runtime sockets live under a short fixed dir (`/var/tupac/run/<id>/`), never under the (long) storage path |
 | Nested virtualization: macOS-in-macOS-VM impossible; GitHub-hosted macOS runners are VMs | CI runs a `fake` driver; real-VM e2e tests run on a self-hosted Apple Silicon runner (§13) |
 | Tailscale MagicDNS has no wildcard subdomains and `tailscale cert` issues only the exact node name | Preview routing offers three TLS/DNS modes (§8.5) |
 | FileVault on Apple Silicon blocks unattended boot after power loss | `doctor` flags FileVault + `autorestart` as an availability conflict; operator decides |
@@ -248,7 +248,7 @@ Principles:
    are explicit opt-ins.
 3. **Host path mounts are allowlisted** (`storage.allowed_mount_roots`); default is named
    volumes only. Mount sources are resolved with `O_NOFOLLOW` checks to block symlink escape.
-4. **Never bind `0.0.0.0` by default.** Listeners: Unix socket (`/var/run/tupac/tupacd.sock`,
+4. **Never bind `0.0.0.0` by default.** Listeners: Unix socket (`/var/tupac/run/tupacd.sock`,
    peer-credential checked), `127.0.0.1:7443`, and the tailnet (`tsnet` node or host
    `tailscale0` address). `--listen-unsafe-all` exists, requires TLS, and `doctor` flags it.
 5. **Least-privilege keys.** Scopes + optional label selector (`owner=agent-7`) so an AI agent's
@@ -294,7 +294,7 @@ sequenceDiagram
 
 ### 5.2 Streaming exec
 
-`Client ⇄ API (WS or NDJSON) ⇄ WorkerAPI.Exec stream ⇄ agentclient (gRPC over /var/run/tupac/<id>/agent.sock) ⇄ tupac-vmm vsock bridge ⇄ tupac-agent`.
+`Client ⇄ API (WS or NDJSON) ⇄ WorkerAPI.Exec stream ⇄ agentclient (gRPC over /var/tupac/run/<id>/agent.sock) ⇄ tupac-vmm vsock bridge ⇄ tupac-agent`.
 Backpressure is end-to-end (HTTP/2 + WS flow control); output beyond the sync limit (default 1 MiB per stream) is truncated with `truncated: true`, streaming has no limit.
 
 ### 5.3 Preview request
@@ -425,12 +425,12 @@ CI and API tests run against.
 
 ### 7.2 `tupac-vmm` contract (Swift)
 
-- Invocation: `tupac-vmm run --spec /var/run/tupac/<id>/vmm.json` (spec: OS kind, CPU, memory,
+- Invocation: `tupac-vmm run --spec /var/tupac/run/<id>/spec.json` (spec: OS kind, CPU, memory,
   disks, boot config, NIC mode, vsock ports, shares, console log path, control socket path).
-- Control: newline-delimited **JSON-RPC 2.0** on `/var/run/tupac/<id>/ctl.sock`:
+- Control: newline-delimited **JSON-RPC 2.0** on `/var/tupac/run/<id>/ctl.sock`:
   `status`, `stop{graceful}`, `kill`, `pause`, `resume`, `save{path}`, `restore{path}`,
   `screenshot` (macOS), `stats`. Schema in `api/vmm/vmm.schema.json`.
-- vsock bridge: listens on `/var/run/tupac/<id>/agent.sock`; each accepted connection does
+- vsock bridge: listens on `/var/tupac/run/<id>/agent.sock`; each accepted connection does
   `VZVirtioSocketDevice.connect(toPort: 1024)` and pumps bytes.
 - Network: creates a `socketpair(AF_UNIX, SOCK_DGRAM)`, hands one end to
   `VZFileHandleNetworkDeviceAttachment`, relays the other end to the netstack's per-sandbox
@@ -446,13 +446,19 @@ CI and API tests run against.
   shipped as a versioned OCI artifact (`ghcr.io/<owner>/tupac-kernel:<ver>`).
 - **Boot:** `VZLinuxBootLoader(kernel, initrd=tupac-initramfs, cmdline="console=hvc0 quiet
   tupac.id=… tupac.net=…")`. The initramfs contains only `tupac-agent`, which runs as PID 1:
-  mounts `/proc /sys /dev`, configures `eth0` statically from the cmdline, mounts `/dev/vda`
-  (image rootfs, ext4) and a read-only tools disk at `/.tupac`, `switch_root`s while staying PID 1,
-  reaps zombies, starts the vsock gRPC server. No systemd ⇒ boot dominated by kernel init.
-- **Rootfs:** OCI image (`linux/arm64`) layers flattened into an ext4 image **once per digest**
-  by a short-lived *builder microVM* (same kernel, `mkfs.ext4` + layer untar inside the guest —
-  correct handling of whiteouts, xattrs, device nodes, case-sensitive paths). Sandbox disk =
-  `clonefile(rootfs.ext4)` → `truncate` to requested size → agent runs `resize2fs` on first boot.
+  mounts `/proc /sys /dev`, mounts `/dev/vda` (image rootfs, ext4), copies itself to a tmpfs at
+  `/.tupac`, `switch_root`s while staying PID 1, configures `eth0` from `tupac.net=`
+  (`none` | `dhcp` | `static:…`), then supervises `tupac-agent serve` (restarting it if it dies)
+  and reaps orphans. No systemd ⇒ boot dominated by kernel init.
+- **Rootfs:** OCI image (`linux/arm64`) layers are flattened (whiteouts applied) into a cached
+  `rootfs.tar.gz`, then written into an ext4 image by TUPAC's **pure-Go ext4 writer**
+  (`internal/ext4`: extents, jbd2 journal, sparse superblocks; verified with `e2fsck` and real
+  kernel mounts). Building on the host needs no e2fsprogs, no root and no case-sensitive
+  filesystem. Bases are cached **per (digest, size)**; a sandbox disk is a `clonefile` of the
+  matching base. If a disk is later enlarged, init grows the mounted filesystem online
+  (`EXT4_IOC_RESIZE_FS`, reading the true block count from the superblock). The agent lives in the
+  initramfs and is copied to a tmpfs at `/.tupac`, so no tools disk is needed and images stay
+  unmodified.
 - **Warm pool:** per `(image digest, cpu, memory)` class, N pre-booted VMs held `paused` with an
   unbound disk slot; assignment attaches identity + network policy (policy lives in our netstack,
   so it is mutable at assignment time). Pool sizes are config-driven (default 0; 2 for the
@@ -628,7 +634,7 @@ snapshot retention, tombstone GC.
 
 Worker startup sequence:
 
-1. Read runtime records `/var/run/tupac/*/vmm.json` + DB rows assigned to this node.
+1. Read runtime records `/var/tupac/run/*/record.json` + DB rows assigned to this node.
 2. For each record: verify the process is *ours* (pid + process start time + executable path +
    `--spec` arg) → connect `ctl.sock` → `status` → **adopt** (re-attach netstack endpoint,
    agent conn, log tailers).
@@ -671,7 +677,7 @@ Available from CLI (`tupac panic`), menu bar (confirm dialog) and dashboard. Re-
 ├── volumes/<name>/        directory (virtio-fs) or volume.ext4
 ├── pools/<class>/         warm-pool disks
 └── trash/                 pending deletion
-/var/run/tupac/<id>/       vmm.json, vmm.pid, ctl.sock, agent.sock, net.sock   (short paths)
+/var/tupac/run/<id>/       spec.json, record.json, exit.json, vmm.log, ctl.sock, agent.sock (short paths)
 ```
 
 ### 10.2 Policies
@@ -724,7 +730,7 @@ TOML; precedence: flags > `TUPAC_*` env > file > defaults. Client contexts in
 
 ```toml
 [server]
-listen = ["unix:///var/run/tupac/tupacd.sock", "127.0.0.1:7443"]
+listen = ["unix:///var/tupac/run/tupacd.sock", "127.0.0.1:7443"]
 role   = "all"            # all | controller | worker
 
 [storage]
@@ -849,17 +855,19 @@ TUPAC/
 │   │   └── ui/                      # embedded dashboard assets (go:embed)
 │   ├── auth/                        # keys, scopes, selectors, tailscale identity, peer-cred
 │   ├── config/                      # TOML schema, defaults, validation, contexts
-│   ├── state/                       # SQLite store, repositories
-│   │   └── migrations/
+│   ├── state/                       # Phase 2: JSON + flock store; Phase 3: SQLite + migrations
 │   ├── controller/                  # reconcilers: placement, queue, ttl, autosleep, gc
 │   ├── scheduler/                   # admission, slot pools, queue, scoring
-│   ├── worker/                      # runtime manager, adoption, node reconcile loop
-│   ├── driver/                      # Driver interface + registry
-│   │   ├── vzlinux/
-│   │   ├── vzmacos/
-│   │   ├── applecontainer/
-│   │   └── fake/
-│   ├── vmm/                         # spawn + JSON-RPC client for tupac-vmm
+│   ├── engine/                      # worker core: admission, lifecycle, recovery/adoption, macOS seal
+│   ├── driver/                      # Driver interface
+│   │   ├── vz/                      # vz-linux + vz-macos (spec rendering, tupac-vmm supervision)
+│   │   └── applecontainer/          # opt-in, macOS 26+ (later)
+│   ├── vmm/                         # tupac-vmm contract: spec, records, spawn/identify, JSON-RPC client
+│   │   └── fakevmm/                 # Go test double of tupac-vmm (end-to-end tests on Linux)
+│   ├── ext4/                        # pure-Go ext4 image writer + online grow
+│   ├── cli/                         # `tupac` commands
+│   ├── initsetup/                   # `tupac init`
+│   ├── execx/                       # host command runner (fakeable)
 │   ├── agentclient/                 # gRPC client over agent.sock
 │   ├── agent/                       # guest-side: init (PID 1), exec, files, ports, stats
 │   ├── storage/                     # layout, clonefile, sparse resize, private-size, GC
@@ -902,6 +910,7 @@ TUPAC/
 │   ├── adr/                         # one file per decision as they evolve
 │   └── guides/                      # install, operations, security model
 ├── test/
+│   ├── qemuboot/                    # boots the real guest stack in QEMU (build tag qemu)
 │   ├── e2e/                         # Go, build tag e2e
 │   └── fixtures/
 └── scripts/                         # sign.sh, dev-setup.sh, release.sh
@@ -1046,7 +1055,7 @@ exposing sandbox tools to AI agents — Phase 3 stretch).
 |---|---|---|
 | S1 | Do VZ macOS + Linux guests run reliably from a LaunchDaemon under a non-GUI service account, headless, after reboot without login? | Spike first in Phase 2. Fallback: LaunchAgent + auto-login of a dedicated user (conflicts with FileVault — documented) |
 | S2 | `saveMachineStateTo` compatibility with file-handle NICs, vsock, virtio-fs; restoring into a clone with a different machine identifier ("fork") | If unsupported: `sleeping` degrades to `stopped`; memory snapshots are restore-in-place only |
-| S3 | Linux cold-boot latency on VZ with our kernel; warm-pool memory cost vs benefit | Measure; tune kernel config; consider snapshot-based pools if S2 allows |
+| S3 | Linux cold-boot latency on VZ with our kernel; warm-pool memory cost vs benefit | Measure on the Mac (`scripts/spikes/run-all.sh`). Already validated off-Mac: the guest stack (kernel 6.8 from `guest/kernel`, agent as PID 1, ext4 writer, DHCP, online resize, PTY exec, files, PSCI power-off) boots Ubuntu 24.04, Alpine 3.20 and Debian images in QEMU TCG with the agent ready in ~2.5-7 s *under emulation* |
 | S4 | Netstack relay throughput & latency (frame relay in `tupac-vmm`) | Target ≥ 1 Gbps; fallback: hand the socketpair directly to `tupacd` via SCM_RIGHTS (no relay, loses restart-survival of NIC) |
 | S5 | ASIF images (macOS 26) vs raw sparse with `clonefile`; online disk growth | Raw sparse default; ASIF only if clone + resize semantics hold |
 | S6 | Unattended macOS base image provisioning without private VNC APIs | Prefer Tart-compatible image import; IPSW path uses guest Screen Sharing + scripted keystrokes |
@@ -1064,3 +1073,9 @@ exposing sandbox tools to AI agents — Phase 3 stretch).
 | 2026-11-29 | Reference host: Mac mini M1, 16 GB, 250 GB internal (§2.1 budgets) |
 | 2026-11-29 | Preview TLS default: `internal-ca` |
 | 2026-11-29 | macOS images: Tart-compatible OCI import first, IPSW later; Xcode as toolchain disk |
+| 2026-11-29 | Phase 2: runtime dir is `/var/tupac/run` (short for `sun_path`, survives daemon restarts; `/var/run` is wiped at boot and root-only) |
+| 2026-11-29 | Phase 2: Linux rootfs built by a pure-Go ext4 writer cached per (digest, size) instead of a builder microVM |
+| 2026-11-29 | Phase 2: `internet-only` is refused (HTTP 422) until the Phase 4 netstack enforces it; `bridge` = VZ NAT, `isolated` = no NIC; `network.allow_unenforced` is a dev-only escape hatch |
+| 2026-11-29 | Phase 2: macOS base images are "sealed" once (`tupac image seal`): boot over NAT, install tupac-agent via SSH, register a new image; sandboxes then use vsock only |
+| 2026-11-29 | Phase 2: engine state is JSON + flock (multi-process safe for the CLI); SQLite arrives with the Phase 3 daemon behind the same interfaces |
+| 2026-11-29 | Phase 2: foreign macOS VMs are inferred from Virtualization.framework refusals (exit 12), not from counting VZ processes, so Docker Desktop & co. (Linux VZ guests) never steal macOS slots |

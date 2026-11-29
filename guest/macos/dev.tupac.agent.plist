@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.tupac.agent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/libexec/tupac-agent</string>
+		<string>serve</string>
+		<string>--listen</string>
+		<string>vsock:1024</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/var/log/tupac-agent.log</string>
+	<key>StandardOutPath</key>
+	<string>/var/log/tupac-agent.log</string>
+</dict>
+</plist>

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tupac.dev/schemas/vmm-spec.v1.json",
+  "title": "tupac-vmm VM spec (v1)",
+  "description": "Written by the Go worker (internal/vmm/spec.go) to <runtime>/<id>/spec.json and read by tupac-vmm (swift/Sources/TupacVZ/Spec.swift). Control: newline-delimited JSON-RPC 2.0 on control.socket with methods status, stop{graceful,timeoutSec}, kill, pause, resume, save{path,exitAfter}. Exit status is written to exitFile as {code, reason, message, at}; codes: 0 clean, 10 guest error, 11 config error, 12 macOS VM limit, 13 restore failed, 14 unsupported host, 15 state saved.",
+  "type": "object",
+  "required": ["version", "sandboxId", "os", "cpu", "memoryBytes", "disks", "network", "vsock", "console", "control", "balloon", "exitFile"],
+  "properties": {
+    "version": { "const": 1 },
+    "sandboxId": { "type": "string", "pattern": "^sbx-[0-9a-hjkmnp-tv-z]{10}$" },
+    "os": { "enum": ["linux", "macos"] },
+    "cpu": { "type": "integer", "minimum": 1 },
+    "memoryBytes": { "type": "integer", "minimum": 134217728 },
+    "disks": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "required": ["path"],
+        "properties": {
+          "path": { "type": "string" },
+          "readOnly": { "type": "boolean" },
+          "sync": { "enum": ["full", "fsync", "none"] }
+        }
+      }
+    },
+    "linux": {
+      "type": "object", "required": ["kernel", "cmdline"],
+      "properties": {
+        "kernel": { "type": "string", "description": "uncompressed arm64 Image" },
+        "initrd": { "type": "string" },
+        "cmdline": { "type": "string" },
+        "rosetta": { "type": "boolean" }
+      }
+    },
+    "macos": {
+      "type": "object", "required": ["hardwareModel", "machineIdentifier", "auxStorage", "display"],
+      "properties": {
+        "hardwareModel": { "type": "string", "description": "file with VZMacHardwareModel.dataRepresentation" },
+        "machineIdentifier": { "type": "string", "description": "file with VZMacMachineIdentifier.dataRepresentation; generated if missing" },
+        "auxStorage": { "type": "string" },
+        "display": {
+          "type": "object", "required": ["width", "height", "ppi"],
+          "properties": { "width": { "type": "integer" }, "height": { "type": "integer" }, "ppi": { "type": "integer" } }
+        }
+      }
+    },
+    "network": {
+      "type": "object", "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["none", "nat", "filehandle"] },
+        "macAddress": { "type": "string" },
+        "socketPath": { "type": "string", "description": "unixgram endpoint of the TUPAC netstack (filehandle mode, Phase 4)" }
+      }
+    },
+    "vsock": {
+      "type": "object", "required": ["agentPort", "bridgeSocket"],
+      "properties": {
+        "agentPort": { "type": "integer" },
+        "bridgeSocket": { "type": "string", "maxLength": 103 }
+      }
+    },
+    "shares": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["tag", "path"],
+        "properties": { "tag": { "type": "string" }, "path": { "type": "string" }, "readOnly": { "type": "boolean" } }
+      }
+    },
+    "console": { "type": "object", "required": ["logPath"], "properties": { "logPath": { "type": "string" } } },
+    "control": { "type": "object", "required": ["socket"], "properties": { "socket": { "type": "string", "maxLength": 103 } } },
+    "balloon": { "type": "boolean" },
+    "restoreState": { "type": "string", "description": "saved machine state to resume from (macOS 14+ hosts)" },
+    "exitFile": { "type": "string" }
+  },
+  "allOf": [
+    { "if": { "properties": { "os": { "const": "linux" } } }, "then": { "required": ["linux"] } },
+    { "if": { "properties": { "os": { "const": "macos" } } }, "then": { "required": ["macos"] } }
+  ]
+}

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -26,13 +27,18 @@ type Client struct {
 	API  agentv1.AgentClient
 }
 
-// Dial connects to an agent through a Unix socket path.
-func Dial(socketPath string) (*Client, error) {
+// Dial connects to an agent through a Unix socket path (the tupac-vmm vsock bridge).
+func Dial(socketPath string) (*Client, error) { return DialNetwork("unix", socketPath) }
+
+// DialNetwork connects over an arbitrary stream transport. Only "unix" is used in
+// production; "tcp" exists for QEMU-based guest boot tests.
+func DialNetwork(network, addr string) (*Client, error) {
 	conn, err := grpc.NewClient("passthrough:///tupac-agent",
-		grpc.WithTransportCredentials(insecure.NewCredentials()), // local Unix socket -> vsock, never a network
+		// Plaintext is acceptable: the transport is a host-local Unix socket bridged to vsock.
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			var d net.Dialer
-			return d.DialContext(ctx, "unix", socketPath)
+			return d.DialContext(ctx, network, addr)
 		}),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(8<<20), grpc.MaxCallSendMsgSize(8<<20)),
 	)
@@ -76,6 +82,8 @@ type ExecRequest struct {
 	TTY     bool
 	Rows    uint32
 	Cols    uint32
+	// Resize delivers terminal size changes ([rows, cols]) for TTY sessions.
+	Resize <-chan [2]uint32
 }
 
 // ExecResult is the outcome of Run.
@@ -102,30 +110,52 @@ func (c *Client) Stream(ctx context.Context, req ExecRequest, stdout, stderr io.
 		Argv: req.Argv, Shell: req.Shell, Env: req.Env, Cwd: req.Cwd, User: req.User,
 		Tty: req.TTY, Rows: req.Rows, Cols: req.Cols, TimeoutMs: req.Timeout.Milliseconds(),
 	}
-	if err := st.Send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_Start{Start: start}}); err != nil {
+	// gRPC streams allow one concurrent sender: stdin and resize share a mutex.
+	var sendMu sync.Mutex
+	send := func(m *agentv1.ExecClientMsg) error {
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		return st.Send(m)
+	}
+	if err := send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_Start{Start: start}}); err != nil {
 		return nil, err
 	}
-	stdinDone := make(chan error, 1)
 	go func() {
 		if req.Stdin == nil {
-			stdinDone <- st.Send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_StdinEof{StdinEof: true}})
+			_ = send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_StdinEof{StdinEof: true}})
 			return
 		}
 		buf := make([]byte, 32*1024)
 		for {
 			n, rerr := req.Stdin.Read(buf)
 			if n > 0 {
-				if err := st.Send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_Stdin{Stdin: append([]byte(nil), buf[:n]...)}}); err != nil {
-					stdinDone <- err
+				if err := send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_Stdin{Stdin: append([]byte(nil), buf[:n]...)}}); err != nil {
 					return
 				}
 			}
 			if rerr != nil {
-				stdinDone <- st.Send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_StdinEof{StdinEof: true}})
+				_ = send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_StdinEof{StdinEof: true}})
 				return
 			}
 		}
 	}()
+	if req.Resize != nil {
+		go func() {
+			for {
+				select {
+				case sz, ok := <-req.Resize:
+					if !ok {
+						return
+					}
+					if send(&agentv1.ExecClientMsg{Msg: &agentv1.ExecClientMsg_Resize{Resize: &agentv1.Resize{Rows: sz[0], Cols: sz[1]}}}) != nil {
+						return
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
 	for {
 		m, err := st.Recv()
 		if err != nil {
@@ -148,7 +178,9 @@ func (c *Client) Stream(ctx context.Context, req ExecRequest, stdout, stderr io.
 				}
 			}
 		case *agentv1.ExecServerMsg_Exit:
+			sendMu.Lock()
 			_ = st.CloseSend()
+			sendMu.Unlock()
 			if v.Exit.Error != "" {
 				return v.Exit, fmt.Errorf("%w: %s", ErrStartFailed, v.Exit.Error)
 			}

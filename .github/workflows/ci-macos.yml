@@ -1,0 +1,32 @@
+name: ci-macos
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # GitHub-hosted macOS runners are VMs themselves, so they cannot run macOS guests;
+    # this job builds and signs tupac-vmm and runs everything that needs no VM.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Go tests (darwin platform code, fake VMM)
+        run: go test -count=1 ./...
+      - name: Build tupac-vmm (Swift) and sign with the virtualization entitlement
+        run: make build
+      - name: Swift unit tests
+        run: cd swift && swift test
+      - name: tupac-vmm probe
+        run: bin/tupac-vmm probe || true # VZ may be unavailable inside the runner VM
+      - name: tupac doctor (informational)
+        run: bin/tupac doctor || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tupac-darwin-arm64
+          path: bin/

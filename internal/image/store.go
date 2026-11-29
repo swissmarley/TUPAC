@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/name"
+
 	"github.com/swissmarley/tupac/internal/storage"
 	"github.com/swissmarley/tupac/internal/vmm"
 )
@@ -221,23 +223,14 @@ func (s *Store) Remove(ref string, sm *storage.Manager) error {
 	return s.save(idx)
 }
 
-// NormalizeRef expands Docker Hub shorthands ("ubuntu" -> "docker.io/library/ubuntu:latest").
+// NormalizeRef canonicalizes a reference exactly like the puller does
+// ("ubuntu" -> "index.docker.io/library/ubuntu:latest"), so lookups match pulled images.
 func NormalizeRef(ref string) string {
-	r := ref
-	if !strings.Contains(r, "@") {
-		last := r[strings.LastIndex(r, "/")+1:]
-		if !strings.Contains(last, ":") {
-			r += ":latest"
-		}
+	r, err := name.ParseReference(ref)
+	if err != nil {
+		return ref
 	}
-	first, _, hasSlash := strings.Cut(r, "/")
-	if !hasSlash {
-		return "docker.io/library/" + r
-	}
-	if !strings.ContainsAny(first, ".:") && first != "localhost" {
-		return "docker.io/" + r
-	}
-	return r
+	return r.Name()
 }
 
 func (s *Store) buildLock(path string) *sync.Mutex {

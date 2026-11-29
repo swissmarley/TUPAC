@@ -1,0 +1,38 @@
+name: guest-artifacts
+on:
+  push:
+    paths:
+      - guest/**
+      - cmd/tupac-agent/**
+      - internal/agent/**
+      - internal/ext4/**
+      - test/qemuboot/**
+      - .github/workflows/guest-artifacts.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LINUX_VERSION: "6.12.10"
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential bc flex bison libssl-dev libelf-dev qemu-system-arm e2fsprogs
+      - name: Fetch Linux ${{ env.LINUX_VERSION }}
+        run: curl -fsSL https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${LINUX_VERSION}.tar.xz | tar xJ
+      - name: Build kernel
+        run: guest/kernel/build.sh linux-${LINUX_VERSION} dist/guest
+      - name: Boot the full guest stack in QEMU (agent as PID 1, ext4 rootfs, DHCP, exec, files, poweroff)
+        run: TUPAC_KERNEL=$PWD/dist/guest/Image go test -tags qemu -v -count=1 ./test/qemuboot/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tupac-guest-kernel-${{ env.LINUX_VERSION }}
+          path: dist/guest/

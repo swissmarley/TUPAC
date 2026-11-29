@@ -82,6 +82,7 @@ func main() {
 	as := agent.NewServer(logging.Discard())
 	// A guest power-off ends the fake VM instead of touching the host.
 	as.PowerOff = func(bool) error { f.exit(vmm.ExitClean, "guest-poweroff", ""); return nil }
+	as.SetHostname = func(string) error { return nil } // never rename the host
 	go as.Serve(al)
 
 	_ = os.Remove(spec.Control.Socket)

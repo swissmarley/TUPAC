@@ -29,9 +29,11 @@ type Server struct {
 
 	Log        *slog.Logger
 	Supervised bool // running under the TUPAC PID 1 supervisor
-	// PowerOff overrides the platform power-off (used by test doubles).
-	PowerOff func(reboot bool) error
-	bootTime time.Time
+	// PowerOff and SetHostname override platform behaviour (used by test doubles that run
+	// the agent on a real host, where neither must ever touch the machine).
+	PowerOff    func(reboot bool) error
+	SetHostname func(name string) error
+	bootTime    time.Time
 
 	mu          sync.RWMutex
 	defaultEnv  map[string]string
@@ -84,7 +86,11 @@ func (s *Server) Configure(_ context.Context, req *agentv1.ConfigureRequest) (*a
 		if err := validHostname(req.Hostname); err != nil {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
-		if err := setHostname(req.Hostname); err != nil {
+		set := s.SetHostname
+		if set == nil {
+			set = setHostname
+		}
+		if err := set(req.Hostname); err != nil {
 			s.Log.Warn("set hostname failed", "err", err)
 		}
 	}

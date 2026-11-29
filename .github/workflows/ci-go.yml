@@ -1,0 +1,32 @@
+name: ci-go
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install e2fsprogs and cpio (ext4 / initramfs verification)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs cpio
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet (linux + darwin)
+        run: |
+          go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+      - name: Protobuf lint
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.47.2
+          buf lint
+      - name: Unit + integration tests (fake VMM, real agent, ext4 + e2fsck)
+        run: sudo -E env "PATH=$PATH" go test -race -count=1 ./...
+      - name: Cross-build release binaries
+        run: make cli agents

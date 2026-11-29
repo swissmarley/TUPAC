@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Required to create VMs with Virtualization.framework (not restricted; works with ad-hoc signing). -->
+	<key>com.apple.security.virtualization</key>
+	<true/>
+	<!--
+	Bridged networking (VZBridgedNetworkDeviceAttachment) would additionally need the
+	restricted com.apple.vm.networking entitlement granted by Apple. TUPAC does not use it.
+	-->
+</dict>
+</plist>

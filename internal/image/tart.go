@@ -196,6 +196,7 @@ func (s *Store) importTart(ctx context.Context, r name.Reference, desc *remote.D
 	s.Log.Info("importing macOS image", "ref", r.Name(), "chunks", len(chunks), "diskBytes", diskSize, "compressedBytes", compressed)
 
 	var done atomic.Int64
+	var progressMu sync.Mutex
 	sem := make(chan struct{}, tartPullParallel)
 	var wg sync.WaitGroup
 	var firstErr error
@@ -226,7 +227,10 @@ func (s *Store) importTart(ctx context.Context, r name.Reference, desc *remote.D
 			pr := &progressReader{r: rc, add: func(n int64) {
 				v := done.Add(n)
 				if opt.Progress != nil {
+					// Chunks download in parallel; callers get serialized progress updates.
+					progressMu.Lock()
 					opt.Progress(v, compressed)
+					progressMu.Unlock()
 				}
 			}}
 			if err := writeChunk(f, NewAppleLZ4Reader(pr), c.offset, c.size, c.digest); err != nil {
