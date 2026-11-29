@@ -48,6 +48,11 @@ func (e *Engine) Recover(ctx context.Context) (RecoveryReport, error) {
 					_ = vmm.Terminate(live[sb.ID], 5*time.Second)
 				}
 			case sb.State.HasVM() && alive:
+				// Re-attach the network: the VM keeps its address; tupac-vmm's relay resumes
+				// sending frames to the (re-created) netstack socket.
+				if err := e.attachNet(sb); err != nil {
+					e.Log.Error("re-attach network", "sandbox", sb.ID, "err", err)
+				}
 				rep.Adopted = append(rep.Adopted, sb.ID)
 			case sb.State.HasVM() && !alive:
 				code, xreason, ok := 0, "", false
@@ -70,6 +75,7 @@ func (e *Engine) Recover(ctx context.Context) (RecoveryReport, error) {
 				}
 				sb.UpdatedAt = now
 				e.releaseSlot(ctx, sb)
+				e.detachNet(sb.ID)
 				if err := e.save(sb); err != nil {
 					return err
 				}

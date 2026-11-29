@@ -208,13 +208,20 @@ func TestLinuxLifecycle(t *testing.T) {
 	}
 }
 
-func TestInternetOnlyRejectedUntilNetstack(t *testing.T) {
+func TestInternetOnlyRejectedInNATMode(t *testing.T) {
 	h := newHarness(t)
+	h.cfg.Network.Mode = "nat"
+	h.e = h.open()
 	spec := linuxSpec(h)
 	spec.Network.Profile = sandbox.NetInternetOnly
 	_, err := h.e.Create(ctxT(t), spec)
-	if !sandbox.IsProblem(err, sandbox.ProblemInvalidSpec) || !strings.Contains(err.Error(), "Phase 4") {
-		t.Fatalf("expected invalid-spec problem mentioning Phase 4, got %v", err)
+	if !sandbox.IsProblem(err, sandbox.ProblemInvalidSpec) || !strings.Contains(err.Error(), "netstack") {
+		t.Fatalf("expected invalid-spec problem mentioning netstack, got %v", err)
+	}
+	spec.Network.Profile = sandbox.NetBridge
+	spec.Network.Egress.Deny = []string{"10.0.0.0/8"}
+	if _, err := h.e.Create(ctxT(t), spec); !sandbox.IsProblem(err, sandbox.ProblemInvalidSpec) {
+		t.Fatalf("egress rules must be rejected in nat mode, got %v", err)
 	}
 }
 

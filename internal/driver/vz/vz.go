@@ -22,6 +22,7 @@ import (
 	"github.com/swissmarley/tupac/internal/config"
 	"github.com/swissmarley/tupac/internal/driver"
 	"github.com/swissmarley/tupac/internal/image"
+	"github.com/swissmarley/tupac/internal/netstack"
 	"github.com/swissmarley/tupac/internal/sandbox"
 	"github.com/swissmarley/tupac/internal/storage"
 	"github.com/swissmarley/tupac/internal/vmm"
@@ -37,7 +38,9 @@ type Driver struct {
 	Log        *slog.Logger
 	// BootTimeout bounds VM start + agent readiness.
 	BootTimeout time.Duration
-	// AllowUnenforcedNetwork maps internet-only to plain NAT (for development only).
+	// NetMode is "netstack" or "nat" (config network.mode).
+	NetMode string
+	// AllowUnenforcedNetwork maps internet-only to plain NAT in nat mode (development only).
 	AllowUnenforcedNetwork bool
 }
 
@@ -50,7 +53,7 @@ func New(cfg config.Config, guestOS sandbox.OS, sm *storage.Manager, imgs *image
 	return &Driver{
 		GuestOS: guestOS, VMMPath: ResolveVMMPath(cfg.VMM.Path), RuntimeDir: cfg.Server.RuntimeDir,
 		Storage: sm, Images: imgs, Log: log, BootTimeout: timeout,
-		AllowUnenforcedNetwork: cfg.Network.AllowUnenforced,
+		AllowUnenforcedNetwork: cfg.Network.AllowUnenforced, NetMode: cfg.Network.Mode,
 	}
 }
 
@@ -141,23 +144,28 @@ func (d *Driver) Prepare(_ context.Context, sb *sandbox.Sandbox, img image.Image
 
 // CheckNetwork reports whether this build can honour the network profile.
 func (d *Driver) CheckNetwork(p sandbox.NetworkProfile) error {
-	_, err := netMode(p, d.AllowUnenforcedNetwork)
+	_, err := netMode(p, d.NetMode, d.AllowUnenforcedNetwork)
 	return err
 }
 
-func netMode(p sandbox.NetworkProfile, allowUnenforced bool) (string, error) {
+// netMode maps a profile to the VM NIC. With the netstack every profile (isolated
+// included, for previews) gets a file-handle NIC whose traffic the netstack polices.
+func netMode(p sandbox.NetworkProfile, mode string, allowUnenforced bool) (string, error) {
 	switch p {
-	case sandbox.NetIsolated:
-		return vmm.NetNone, nil
-	case sandbox.NetBridge:
-		return vmm.NetNAT, nil
-	case sandbox.NetInternetOnly:
-		if allowUnenforced {
-			return vmm.NetNAT, nil
-		}
-		return "", fmt.Errorf("%w: internet-only needs the TUPAC netstack (Phase 4); use network profile \"bridge\" (trusted NAT) or \"isolated\"", driver.ErrUnsupportedNetwork)
+	case sandbox.NetIsolated, sandbox.NetBridge, sandbox.NetInternetOnly:
+	default:
+		return "", fmt.Errorf("unknown network profile %q", p)
 	}
-	return "", fmt.Errorf("unknown network profile %q", p)
+	if mode != "nat" {
+		return vmm.NetFileHandle, nil
+	}
+	switch {
+	case p == sandbox.NetIsolated:
+		return vmm.NetNone, nil
+	case p == sandbox.NetBridge, allowUnenforced:
+		return vmm.NetNAT, nil
+	}
+	return "", fmt.Errorf("%w: internet-only needs network.mode = \"netstack\"", driver.ErrUnsupportedNetwork)
 }
 
 // macAddress derives a stable locally administered unicast MAC from the sandbox ID.
@@ -178,7 +186,7 @@ func MACAddress(sandboxID string) string { return macAddress(sandboxID) }
 func (d *Driver) BuildSpec(sb *sandbox.Sandbox, img image.Image, resume bool) (*vmm.Spec, error) {
 	p := d.paths(sb)
 	dir := d.sbDir(sb)
-	mode, err := netMode(sb.Spec.Network.Profile, d.AllowUnenforcedNetwork)
+	mode, err := netMode(sb.Spec.Network.Profile, d.NetMode, d.AllowUnenforcedNetwork)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +201,9 @@ func (d *Driver) BuildSpec(sb *sandbox.Sandbox, img image.Image, resume bool) (*
 		Balloon:  true,
 		ExitFile: p.Exit,
 	}
+	if mode == vmm.NetFileHandle {
+		spec.Network.SocketPath, spec.Network.LocalSocket = p.Net, p.VMMNet
+	}
 	switch d.GuestOS {
 	case sandbox.Linux:
 		ga, err := d.Images.CurrentGuestAssets()
@@ -200,8 +211,11 @@ func (d *Driver) BuildSpec(sb *sandbox.Sandbox, img image.Image, resume bool) (*
 			return nil, err
 		}
 		netArg := "none"
-		if mode == vmm.NetNAT {
+		switch mode {
+		case vmm.NetNAT:
 			netArg = "dhcp"
+		case vmm.NetFileHandle:
+			netArg = netstack.GuestCmdline() // static: no DHCP round trip at boot
 		}
 		spec.Linux = &vmm.LinuxBoot{
 			Kernel: ga.Kernel, Initrd: ga.Initramfs, Rosetta: sb.Spec.Rosetta,

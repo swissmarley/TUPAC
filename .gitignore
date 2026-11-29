@@ -6,3 +6,4 @@
 swift/.build/
 swift/.swiftpm/
 apps/**/build/
+/fakevmm

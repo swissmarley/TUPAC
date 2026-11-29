@@ -86,7 +86,11 @@ const (
 type Network struct {
 	Mode       string `json:"mode"`
 	MACAddress string `json:"macAddress,omitempty"`
-	SocketPath string `json:"socketPath,omitempty"` // unixgram endpoint for NetFileHandle
+	// SocketPath is the netstack's unixgram socket frames are sent to (NetFileHandle).
+	SocketPath string `json:"socketPath,omitempty"`
+	// LocalSocket is the unixgram socket tupac-vmm binds to receive frames. Both paths are
+	// fixed, so either side can restart and the relay resumes.
+	LocalSocket string `json:"localSocket,omitempty"`
 }
 
 // Vsock configures the agent bridge.
@@ -136,8 +140,8 @@ func (s *Spec) Validate() error {
 	switch s.Network.Mode {
 	case NetNone, NetNAT:
 	case NetFileHandle:
-		if s.Network.SocketPath == "" {
-			errs = append(errs, errors.New("network.socketPath required for filehandle mode"))
+		if s.Network.SocketPath == "" || s.Network.LocalSocket == "" {
+			errs = append(errs, errors.New("network.socketPath and network.localSocket required for filehandle mode"))
 		}
 	default:
 		errs = append(errs, fmt.Errorf("unknown network mode %q", s.Network.Mode))
@@ -189,7 +193,8 @@ type Paths struct {
 	Record  string
 	Control string
 	Agent   string
-	Net     string
+	Net     string // netstack side of the frame relay
+	VMMNet  string // tupac-vmm side of the frame relay
 	Exit    string
 	Log     string
 }
@@ -204,6 +209,7 @@ func RuntimePaths(runtimeDir, sandboxID string) Paths {
 		Control: filepath.Join(d, "ctl.sock"),
 		Agent:   filepath.Join(d, "agent.sock"),
 		Net:     filepath.Join(d, "net.sock"),
+		VMMNet:  filepath.Join(d, "vnet.sock"),
 		Exit:    filepath.Join(d, "exit.json"),
 		Log:     filepath.Join(d, "vmm.log"),
 	}

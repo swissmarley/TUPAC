@@ -124,6 +124,15 @@ func (r Resources) DiskBytes() uint64 { return r.DiskGiB << 30 }
 // Network configures sandbox networking.
 type Network struct {
 	Profile NetworkProfile `json:"profile"`
+	Egress  Egress         `json:"egress,omitempty"`
+}
+
+// Egress refines the profile: allow/deny rules ("10.0.0.0/8", "1.2.3.4:443",
+// "github.com", "*.npmjs.org:443"). Any allow rule turns the sandbox into allowlist mode.
+type Egress struct {
+	Allow          []string `json:"allow,omitempty"`
+	Deny           []string `json:"deny,omitempty"`
+	LogConnections bool     `json:"logConnections,omitempty"`
 }
 
 // Mount is a virtio-fs share.

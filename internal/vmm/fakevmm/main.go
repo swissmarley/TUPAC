@@ -92,6 +92,12 @@ func main() {
 	}
 	go f.serve(cl)
 
+	if g, err := f.startGuestNet(); err != nil {
+		f.exit(vmm.ExitConfigError, "network", err.Error())
+	} else if g != nil {
+		defer g.Close()
+	}
+
 	if d, err := time.ParseDuration(os.Getenv("TUPAC_FAKE_BOOT_DELAY")); err == nil {
 		time.Sleep(d)
 	}

@@ -49,6 +49,8 @@ type Engine struct {
 	Events Emitter
 	// Snapshots persists snapshot records (nil: snapshots unsupported, e.g. FileStore).
 	Snapshots SnapshotStore
+	// Network attaches sandboxes to the netstack (nil in "nat" mode).
+	Network Network
 
 	frozen atomic.Bool
 	bgCtx  context.Context
@@ -412,6 +414,12 @@ func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec) (*sandbox.Sand
 			return nil, img, sandbox.ErrInvalid(err)
 		}
 	}
+	if _, err := PolicyFor(spec.Network); err != nil {
+		return nil, img, sandbox.ErrInvalid(err)
+	}
+	if e.Cfg.Network.Mode == "nat" && (len(spec.Network.Egress.Allow)+len(spec.Network.Egress.Deny) > 0) {
+		return nil, img, sandbox.ErrInvalid(errors.New("egress rules need network.mode = \"netstack\""))
+	}
 	if c := d.Capabilities(ctx); !c.Available {
 		return nil, img, &sandbox.Problem{Type: sandbox.ProblemNoCapableNode, Title: "Driver unavailable", Status: 422, Detail: c.Name + ": " + c.Reason}
 	}
@@ -495,7 +503,11 @@ func (e *Engine) boot(ctx context.Context, sb *sandbox.Sandbox, img image.Image,
 		}
 	}
 	t0 := e.Now()
+	if err := e.attachNet(sb); err != nil {
+		return fail("network_failed", err)
+	}
 	if err := d.Start(ctx, sb, img, driver.StartOptions{Resume: resume}); err != nil {
+		e.detachNet(sb.ID)
 		if errors.Is(err, driver.ErrVMLimit) {
 			e.noteForeignVMs(ctx)
 			p := &sandbox.Problem{Type: sandbox.ProblemForeignMacOSVM, Title: "macOS VM limit reached", Status: 429,
@@ -655,6 +667,7 @@ func (e *Engine) Stop(ctx context.Context, idOrName string, force bool) (*sandbo
 	if sb.State != sandbox.Stopping {
 		return sb, nil
 	}
+	defer e.detachNet(sb.ID)
 	if err := d.Stop(ctx, sb, force); err != nil {
 		return sb, err
 	}
@@ -684,6 +697,7 @@ func (e *Engine) Sleep(ctx context.Context, idOrName string) (*sandbox.Sandbox, 
 	if err := d.Suspend(ctx, sb); err != nil {
 		return sb, err
 	}
+	e.detachNet(sb.ID)
 	err = e.locked(func() error {
 		_ = sb.Transition(sandbox.Sleeping, "", e.Now().UTC())
 		sb.DesiredState = sandbox.Sleeping
@@ -718,6 +732,7 @@ func (e *Engine) Destroy(ctx context.Context, idOrName string) (*sandbox.Sandbox
 	}); err != nil {
 		return nil, err
 	}
+	e.detachNet(sb.ID)
 	if err := d.Destroy(ctx, sb); err != nil {
 		return sb, err
 	}

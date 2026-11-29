@@ -74,13 +74,16 @@ func (e *Engine) KillSwitch() *KillSwitchState {
 func (e *Engine) RestoreKillSwitch() {
 	if st := e.KillSwitch(); st != nil {
 		e.Freeze(true)
+		if e.Network != nil {
+			e.Network.CutEgress(true)
+		}
 		e.Log.Warn("kill switch is engaged", "mode", st.Mode, "since", st.EngagedAt)
 	}
 }
 
-// EngageKillSwitch stops admissions immediately, then acts on every VM-holding sandbox:
-// "freeze" pauses vCPUs (instant, resumable), "stop" shuts guests down gracefully, "kill"
-// force-stops them. Egress cut-off joins this in Phase 4 (netstack).
+// EngageKillSwitch cuts all guest egress and stops admissions immediately, then acts on every
+// VM-holding sandbox: "freeze" pauses vCPUs (instant, resumable), "stop" shuts guests down
+// gracefully, "kill" force-stops them.
 func (e *Engine) EngageKillSwitch(ctx context.Context, mode string) (*KillSwitchState, error) {
 	switch mode {
 	case "freeze", "stop", "kill":
@@ -90,6 +93,9 @@ func (e *Engine) EngageKillSwitch(ctx context.Context, mode string) (*KillSwitch
 	ksMu.Lock()
 	defer ksMu.Unlock()
 	e.Freeze(true)
+	if e.Network != nil {
+		e.Network.CutEgress(true) // first and instant: no guest reaches the network any more
+	}
 	all, err := e.Store.ListSandboxes(false)
 	if err != nil {
 		return nil, err
@@ -163,6 +169,9 @@ func (e *Engine) ReleaseKillSwitch(ctx context.Context) error {
 		}
 	}
 	e.Freeze(false)
+	if e.Network != nil {
+		e.Network.CutEgress(false)
+	}
 	e.emit("killswitch.released", "", nil)
 	e.DispatchQueue(ctx)
 	return nil

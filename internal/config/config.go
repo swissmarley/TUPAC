@@ -110,8 +110,14 @@ type Resources struct {
 // Network configures default sandbox networking.
 type Network struct {
 	DefaultProfile string `toml:"default_profile"` // isolated | internet-only | bridge
-	// AllowUnenforced lets internet-only sandboxes run with plain NAT until the Phase 4
-	// netstack enforces egress policy. Development only: LAN access is NOT blocked.
+	// Mode is "netstack" (default: every NIC goes through TUPAC's user-space network and
+	// egress policy) or "nat" (Virtualization.framework NAT: faster, but no policy — only
+	// bridge and isolated are allowed then).
+	Mode string `toml:"mode"`
+	// DNSUpstreams overrides the resolvers guests' queries are forwarded to ("ip:port").
+	DNSUpstreams []string `toml:"dns_upstreams"`
+	// AllowUnenforced (nat mode only) lets internet-only sandboxes run with plain NAT.
+	// Development only: LAN access is NOT blocked.
 	AllowUnenforced bool `toml:"allow_unenforced"`
 }
 
@@ -169,7 +175,7 @@ func Default() Config {
 			},
 		},
 		Resources: Resources{MemoryReserve: 3584 * MiB, OvercommitCPU: 2.0, OvercommitMemory: 1.0},
-		Network:   Network{DefaultProfile: "internet-only"},
+		Network:   Network{DefaultProfile: "internet-only", Mode: "netstack"},
 		Tailscale: Tailscale{Mode: "tsnet", Hostname: "tupac"},
 		Preview:   Preview{Mode: "internal-ca", BaseDomain: "tupac.internal"},
 		Logging:   Logging{Level: "info", Format: "json"},
@@ -285,6 +291,13 @@ func (c *Config) Validate() error {
 	case "isolated", "internet-only", "bridge":
 	default:
 		errs = append(errs, fmt.Errorf("network.default_profile must be isolated|internet-only|bridge, got %q", c.Network.DefaultProfile))
+	}
+	switch c.Network.Mode {
+	case "netstack", "nat":
+	case "":
+		c.Network.Mode = "netstack"
+	default:
+		errs = append(errs, fmt.Errorf("network.mode must be netstack|nat, got %q", c.Network.Mode))
 	}
 	switch c.Tailscale.Mode {
 	case "tsnet", "host", "off":
