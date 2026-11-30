@@ -312,6 +312,9 @@ func (r *router) Place(ctx context.Context, req types.CreateSandboxRequest) (str
 		return "", nil
 	}
 	nodes := d.Ctrl.Nodes()
+	if len(nodes) == 0 && d.Cfg.Server.Role != "controller" {
+		return "", nil // single node: the local engine admits (detailed 429s, queueing)
+	}
 	osName := req.OS
 	ref := image.NormalizeRef(req.Image)
 	if osName == "" {

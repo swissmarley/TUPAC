@@ -233,6 +233,8 @@ func Default() Config {
 			SessionTTL: Duration(12 * 60 * 60 * 1e9),
 			ACME:       ACME{Provider: "cloudflare", TokenEnv: "CLOUDFLARE_API_TOKEN"},
 		},
+		Cluster: Cluster{Listen: []string{"tailscale:7444"}, WorkerListen: []string{"tailscale:7445"},
+			Heartbeat: Duration(5 * 1e9), DownAfter: Duration(30 * 1e9)},
 		Logging: Logging{Level: "info", Format: "json"},
 	}
 }

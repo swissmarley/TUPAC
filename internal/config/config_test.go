@@ -109,3 +109,15 @@ func TestEncodeDecode(t *testing.T) {
 		t.Errorf("mismatch after round trip")
 	}
 }
+
+func TestClusterDefaults(t *testing.T) {
+	for _, c := range []Config{Default(), DefaultUser()} {
+		if len(c.Cluster.Listen) != 1 || c.Cluster.Listen[0] != "tailscale:7444" ||
+			len(c.Cluster.WorkerListen) != 1 || c.Cluster.WorkerListen[0] != "tailscale:7445" {
+			t.Fatalf("cluster listeners: %+v", c.Cluster)
+		}
+		if c.Cluster.Heartbeat.D().Seconds() != 5 || c.Cluster.DownAfter.D().Seconds() != 30 {
+			t.Fatalf("cluster timing: %+v", c.Cluster)
+		}
+	}
+}
