@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | r5 — Phases 2–4 implemented (engine, drivers, agent, API, SQLite, CLI, netstack, previews, PKI, Tailscale); awaiting validation on the Mac |
+| **Status** | r6 — Phases 2–5 implemented (engine, drivers, agent, API, SQLite, CLI, netstack, previews, PKI, Tailscale, dashboard, TupacBar, cluster); awaiting validation on real Macs |
 | **Scope** | Whole system: compute, control plane, networking, storage, host ops, clustering |
 | **Targets** | macOS 15+ on Apple Silicon (`arm64`); feature-detected extras on macOS 26+ |
 | **Supersedes** | — |
@@ -1098,3 +1098,10 @@ exposing sandbox tools to AI agents — Phase 3 stretch).
 | 2026-11-30 | Phase 4: listener specs `tailscale:<port>` bind on the tailnet once Tailscale is up (tsnet node or host app); defaults API `tailscale:7443`, previews `127.0.0.1:8443` + `tailscale:443`, preview DNS `127.0.0.1:5353` + `tailscale:53`. `tupac init --system` writes `/etc/resolver/<base>` for the host itself |
 | 2026-11-30 | Phase 4: tsnet starts only with a stored node identity or an auth key (`tupac init --tailscale-authkey`, deleted after first login), so a fresh install never blocks on an interactive login |
 | 2026-11-30 | Phase 4: VNC = tunnel to the macOS guest's own Screen Sharing (port 5900) through the netstack; no private VZ APIs |
+| 2026-11-30 | Phase 5: cluster data plane = the worker's own REST API forwarded over mTLS (instead of a separate gRPC `Exec/Files/Dial` service), so every feature — WebSocket exec, files, snapshots, previews, port-forward, VNC — works across nodes with one implementation. gRPC is used only for Join and the control Session |
+| 2026-11-30 | Phase 5: rich Session payloads (capacity, sandboxes, previews, snapshots, events) are the JSON of `pkg/types` inside protobuf `bytes` fields, so the cluster protocol never diverges from the public API schema |
+| 2026-11-30 | Phase 5: join tokens (`tpj1.…`) embed the controller's cluster endpoints and pin the cluster CA by SHA-256 fingerprint; the cluster CA is separate from the preview CA and only trusted by TUPAC processes; identities are verified by SPIFFE URI, not hostname |
+| 2026-11-30 | Phase 5: the controller learns remote sandboxes from heartbeats and from create responses (so a new sandbox is addressable by name at once); images are pulled on the chosen node before a forwarded create |
+| 2026-11-30 | Phase 5: a node that misses heartbeats for `cluster.down_after` (30 s) is `down`; its sandboxes are reported `unknown` and nothing is rescheduled; drain = cordon + frozen admissions on the worker (+ optional sleep) |
+| 2026-11-30 | Phase 5: dashboard is plain HTML/CSS/JS embedded with `go:embed` (no Vite/Preact build step, no third-party code) under a strict CSP; sessions = single-use token in the URL fragment → HttpOnly SameSite=Strict cookie, honoured only with the `X-Tupac-UI` header (CSRF); key-based sessions die with the key |
+| 2026-11-30 | Phase 5: TupacBar talks to the API over loopback TCP/HTTPS with an API key in the login Keychain (URLSession cannot use the root-owned Unix socket); notifications for sandbox errors, node down/up and kill switch |

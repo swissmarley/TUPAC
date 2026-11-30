@@ -106,6 +106,21 @@ tunnels over WebSocket (binary messages; `sandbox:exec`). SDK: `ListPorts`, `Cre
 Denied (and, with `logConnections`, allowed) outbound flows arrive as `net.flow` events.
 See [`networking.md`](networking.md).
 
+## Nodes (cluster)
+
+`GET /v1/nodes` lists every node with live capacity (the controller's own node included);
+`POST /v1/nodes/join-tokens` mints a single-use join token; `POST /v1/nodes/{id}/drain`
+(`{"sleep": true}` to also sleep its sandboxes), `/uncordon`, `DELETE /v1/nodes/{id}`.
+Sandbox and snapshot requests are routed to the owning node transparently; `GET
+/v1/sandboxes?node=<id>` filters by node and `scheduling.node` pins a new sandbox. See
+[`cluster.md`](cluster.md).
+
+## Dashboard sessions
+
+`POST /v1/ui/sessions` returns a single-use token and the `/ui/#t=…` path that signs a browser
+in (`tupac dashboard`). The dashboard's cookie is only honoured together with the
+`X-Tupac-UI: 1` header.
+
 ## Errors
 
 RFC 9457 `application/problem+json`; stable `type` URIs, e.g.

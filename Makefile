@@ -8,7 +8,7 @@ LDFLAGS   := -s -w -X github.com/swissmarley/tupac/internal/version.Version=$(VE
 BIN       := bin
 PREFIX    ?= /usr/local
 
-.PHONY: all build cli agents vmm sign install test test-race test-qemu proto lint clean kernel
+.PHONY: all build cli agents vmm bar sign install test test-race test-qemu proto lint clean kernel
 
 all: build
 
@@ -31,6 +31,10 @@ agents:
 vmm:
 	cd swift && swift build -c release --product tupac-vmm
 	cp swift/.build/release/tupac-vmm $(BIN)/tupac-vmm
+
+## bar: TupacBar.app menu bar app (macOS only)
+bar:
+	scripts/build-tupacbar.sh $(BIN)
 
 ## sign: ad-hoc sign tupac-vmm with the virtualization entitlement (required by VZ)
 sign:

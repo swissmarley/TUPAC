@@ -550,9 +550,19 @@ func (b *clusterBackend) FindPreview(id string, port int) (*sandbox.Preview, err
 		return nil, sandbox.ErrNotFound("preview", id)
 	}
 	n, _ := b.d.Ctrl.NodeView(node)
+	pvs := n.Previews
+	found := false
+	for _, pv := range pvs {
+		found = found || (pv.SandboxID == id && (port == 0 || pv.Port == port))
+	}
+	if !found { // created after the last heartbeat: ask the node
+		if fresh, err := (&router{d: b.d}).fetchPreviews(node, id); err == nil {
+			pvs = fresh
+		}
+	}
 	var best *types.Preview
-	for i := range n.Previews {
-		pv := n.Previews[i]
+	for i := range pvs {
+		pv := pvs[i]
 		if pv.SandboxID == id && (pv.Port == port || (port == 0 && (best == nil || pv.Port < best.Port))) {
 			best = &pv
 		}

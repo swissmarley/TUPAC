@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -447,7 +449,7 @@ func TestSnapshotsRestoreAndClone(t *testing.T) {
 	c := e.local
 	sb := e.linux(t, c, nil)
 	disk := filepath.Join(storage.NewLayout(e.cfg.Storage.Root).Sandbox(sb.ID), "disk.img")
-	orig, _ := os.ReadFile(disk)
+	orig := fileHash(t, disk)
 
 	snap, err := c.Snapshot(ctx(t), sb.ID, types.SnapshotRequest{Name: "clean"})
 	if err != nil || snap.HasMemory {
@@ -464,7 +466,7 @@ func TestSnapshotsRestoreAndClone(t *testing.T) {
 	if err != nil || restored.State != "stopped" {
 		t.Fatalf("restore %+v %v", restored, err)
 	}
-	if now, _ := os.ReadFile(disk); !bytes.Equal(now, orig) {
+	if now := fileHash(t, disk); now != orig {
 		t.Fatal("restore did not bring back the snapshot disk")
 	}
 
@@ -486,8 +488,7 @@ func TestSnapshotsRestoreAndClone(t *testing.T) {
 	if err != nil || clone.State != "running" || clone.Image != sb.Image {
 		t.Fatalf("clone %+v %v", clone, err)
 	}
-	cloneDisk, _ := os.ReadFile(filepath.Join(storage.NewLayout(e.cfg.Storage.Root).Sandbox(clone.ID), "disk.img"))
-	if !bytes.Equal(cloneDisk, orig) {
+	if cloneDisk := fileHash(t, filepath.Join(storage.NewLayout(e.cfg.Storage.Root).Sandbox(clone.ID), "disk.img")); cloneDisk != orig {
 		t.Fatal("clone disk differs from snapshot")
 	}
 	if list, _ := c.ListSnapshots(ctx(t), sb.ID); len(list) != 2 {
@@ -663,4 +664,19 @@ func TestDaemonRestartReadoptsAndListenerSafety(t *testing.T) {
 		}
 		d.Close()
 	}
+}
+
+// fileHash streams a (large, sparse) disk image through SHA-256 instead of loading it.
+func fileHash(t *testing.T, path string) string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

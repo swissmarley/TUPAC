@@ -3,6 +3,8 @@
 // - tupacd joins as a node tagged tag:tupac (auth key from `tupac init --tailscale-authkey`).
 // - Admins reach the API (7443), preview proxy (443) and preview DNS (53).
 // - Optional: CI runners (tag:ci) may reach the API only.
+// - Extra Macs join as workers tagged tag:tupac-worker (give each a distinct
+//   [tailscale] hostname, e.g. "tupac-mini2").
 // - Add a split-DNS entry in the admin console: "tupac.internal" -> the tupac node's 100.x IP.
 {
   "groups": {
@@ -16,9 +18,10 @@
   "grants": [
     {"src": ["group:tupac-admins"], "dst": ["tag:tupac"], "ip": ["tcp:443", "tcp:7443", "udp:53", "tcp:53"]},
     {"src": ["tag:ci"],             "dst": ["tag:tupac"], "ip": ["tcp:7443"]},
-    // Cluster mode (Phase 5): controller <-> workers.
-    {"src": ["tag:tupac"],          "dst": ["tag:tupac-worker"], "ip": ["tcp:7444"]},
-    {"src": ["tag:tupac-worker"],   "dst": ["tag:tupac"],        "ip": ["tcp:7443"]},
+    // Cluster mode: workers open the control session to the controller (7444); the
+    // controller reaches each worker's API over mTLS (7445).
+    {"src": ["tag:tupac-worker"],   "dst": ["tag:tupac"],        "ip": ["tcp:7444"]},
+    {"src": ["tag:tupac"],          "dst": ["tag:tupac-worker"], "ip": ["tcp:7445"]},
   ],
   "ssh": [],
 }

@@ -20,6 +20,8 @@ jobs:
         run: go test -count=1 ./...
       - name: Build tupac-vmm (Swift) and sign with the virtualization entitlement
         run: make build
+      - name: Build TupacBar.app (menu bar app)
+        run: make bar
       - name: Swift unit tests
         run: cd swift && swift test
       - name: tupac-vmm probe

@@ -529,6 +529,27 @@ func (d *Doctor) checkNetwork(ctx context.Context) []Result {
 	}
 	out = append(out, pv)
 
+	cl := Result{ID: "network.cluster", Area: "network", Title: "Cluster role", Status: Info}
+	nodeFile := filepath.Join(d.Cfg.Storage.Root, "tupac", "state", "cluster", "node.json")
+	if b, err := os.ReadFile(nodeFile); err == nil {
+		var id struct {
+			NodeID    string   `json:"nodeId"`
+			Endpoints []string `json:"endpoints"`
+		}
+		_ = json.Unmarshal(b, &id)
+		cl.Detail = "worker " + id.NodeID + " of the controller at " + strings.Join(id.Endpoints, ", ")
+		if len(d.Cfg.Cluster.WorkerListen) == 0 {
+			cl.Status, cl.Hint = Fail, "cluster.worker_listen is empty: the controller cannot reach this worker"
+		}
+	} else if d.Cfg.Server.Role == "worker" {
+		cl.Status, cl.Detail, cl.Hint = Warn, "server.role = worker but this Mac has not joined a cluster", "tupac node join --token … (from `tupac node token` on the controller)"
+	} else if len(d.Cfg.Cluster.Listen) > 0 {
+		cl.Detail = "controller: workers can join on " + strings.Join(d.Cfg.Cluster.Listen, ", ")
+	} else {
+		cl.Detail = "single node (cluster.listen is empty)"
+	}
+	out = append(out, cl)
+
 	fw := Result{ID: "network.firewall", Area: "network", Title: "Application firewall"}
 	if res, ok := d.run(ctx, "/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate"); ok {
 		fw.Status, fw.Detail = Info, strings.TrimSpace(res.Stdout)

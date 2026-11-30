@@ -6,9 +6,10 @@ cloud: API-driven, isolated **Linux microVM** and **macOS** sandboxes (create, e
 snapshot, teardown) built on Apple's `Virtualization.framework`, with zero-trust networking over
 Tailscale and HTTPS preview URLs.
 
-> **Status:** Phases 2–4 implemented (engine, drivers, guest agent, REST/WebSocket/SSE API,
+> **Status:** Phases 2–5 implemented (engine, drivers, guest agent, REST/WebSocket/SSE API,
 > SQLite state, auth, CLI, Go SDK, per-sandbox network isolation, HTTPS previews, internal CA,
-> Tailscale); validation on a real Mac pending. The macOS app/dashboard and multi-node are Phase 5.
+> Tailscale, web dashboard, TupacBar menu bar app, multi-node cluster); validation on real Macs
+> pending.
 
 ## What works today
 
@@ -38,6 +39,11 @@ Tailscale and HTTPS preview URLs.
   or Tailscale. Port-forward and VNC over WebSocket, guest port discovery.
 - **Tailscale**: embedded `tsnet` node or the host app; API, previews and preview DNS on the
   tailnet, WhoIs identities mapped to scopes.
+- **Web dashboard** (`tupac dashboard`) and **TupacBar** menu bar app: live telemetry, macOS
+  slots, sandboxes and quick actions, previews, egress rules, exec, logs, kill switch.
+- **Multi-node**: more Macs join with a one-time token (`tupac node join`); the controller places
+  sandboxes across nodes (2 macOS VMs per Mac), forwards every request over mutual TLS, and
+  handles drain and node loss.
 
 ## Quick start (on the Mac)
 
@@ -67,4 +73,5 @@ make lint
 - Phase 2 on a real Mac: [`docs/guides/phase2-mac.md`](docs/guides/phase2-mac.md)
 - API guide (auth, curl, WebSocket, SDK): [`docs/guides/api.md`](docs/guides/api.md)
 - Networking, previews, Tailscale (+ Phase 4 checks on the Mac): [`docs/guides/networking.md`](docs/guides/networking.md)
+- Cluster, dashboard, TupacBar (+ Phase 5 checks): [`docs/guides/cluster.md`](docs/guides/cluster.md)
 - Guest kernel: [`guest/kernel/README.md`](guest/kernel/README.md)
