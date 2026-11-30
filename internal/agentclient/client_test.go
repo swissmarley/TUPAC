@@ -70,7 +70,10 @@ func TestExecBuffered(t *testing.T) {
 
 func TestExecStdinEnvCwdShell(t *testing.T) {
 	c := startAgent(t)
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // macOS: /var -> /private/var
+	if err != nil {
+		t.Fatal(err)
+	}
 	res, err := c.Run(ctx(t), agentclient.ExecRequest{
 		Argv: []string{"cat; echo $FOO; pwd"}, Shell: true,
 		Env: map[string]string{"FOO": "bar"}, Cwd: dir, Stdin: strings.NewReader("in\n"),

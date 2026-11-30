@@ -19,6 +19,7 @@ if [[ $(uname -m) != aarch64 && $(uname -m) != arm64 ]]; then
 fi
 
 mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd) # absolute: the build runs inside the source tree
 cd "$SRC"
 make allnoconfig >/dev/null
 ./scripts/kconfig/merge_config.sh -m .config "$HERE/tupac.config" >/dev/null

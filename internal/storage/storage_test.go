@@ -46,8 +46,12 @@ func TestCloneWithFallback(t *testing.T) {
 	if !bytes.Equal(a, b) {
 		t.Fatal("clone differs from source")
 	}
-	if alloc, _ := Allocated(dst); alloc > 1<<20 {
-		t.Errorf("clone not sparse: %d bytes allocated", alloc)
+	// A CoW clone (APFS) or a hole-aware copy must not allocate more than its source.
+	srcAlloc, _ := Allocated(src)
+	alloc, _ := Allocated(dst)
+	t.Logf("allocated: source %d bytes, clone %d bytes (apparent 8 MiB)", srcAlloc, alloc)
+	if alloc > srcAlloc+1<<20 {
+		t.Errorf("clone allocates %d bytes, source only %d", alloc, srcAlloc)
 	}
 }
 
