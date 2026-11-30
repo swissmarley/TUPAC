@@ -33,7 +33,9 @@ func (a *App) endpoint() (string, error) {
 		}
 	}
 	for _, l := range cfg.Server.Listen {
-		return "http://" + strings.TrimPrefix(l, "tcp://"), nil
+		if !strings.HasPrefix(l, "tailscale:") {
+			return "http://" + strings.TrimPrefix(l, "tcp://"), nil
+		}
 	}
 	return "", errors.New("no API endpoint configured (use --host)")
 }
@@ -77,7 +79,7 @@ func (a *App) client(ctx context.Context) (*client.Client, error) {
 		// configured loopback listener with the API key.
 		if cfg, cerr := a.config(); cerr == nil {
 			for _, l := range cfg.Server.Listen {
-				if !strings.HasPrefix(l, "unix://") {
+				if !strings.HasPrefix(l, "unix://") && !strings.HasPrefix(l, "tailscale:") {
 					if c2, err2 := a.tryConnect(ctx, "http://"+strings.TrimPrefix(l, "tcp://"), a.token()); err2 == nil {
 						a.api = c2
 						return c2, nil

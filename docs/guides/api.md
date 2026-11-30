@@ -86,6 +86,26 @@ if client.IsType(err, "capacity/macos-slots-exhausted") { /* retry later or queu
 res, _ := c.Exec(ctx, sb.ID, types.ExecRequest{Command: "echo hello"})
 ```
 
+## Networking and previews
+
+```sh
+# ports listening in the guest, previews, one-time login link
+curl -s -H "Authorization: Bearer $TOKEN" localhost:7443/v1/sandboxes/$ID/ports
+curl -s -H "Authorization: Bearer $TOKEN" -d '{"port":3000}' localhost:7443/v1/sandboxes/$ID/previews
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:7443/v1/sandboxes/$ID/previews/$PRV/link
+# replace egress rules (applied live)
+curl -s -H "Authorization: Bearer $TOKEN" -X PATCH localhost:7443/v1/sandboxes/$ID \
+  -d '{"network":{"egress":{"allow":["pypi.org","files.pythonhosted.org:443"]}}}'
+# internal CA (no auth)
+curl -s localhost:7443/v1/ca.crt
+```
+
+`GET /v1/sandboxes/{id}/port-forward/ws?port=N` and `GET /v1/sandboxes/{id}/vnc/ws` are raw TCP
+tunnels over WebSocket (binary messages; `sandbox:exec`). SDK: `ListPorts`, `CreatePreview`,
+`PreviewLink`, `SetEgress`, `PortForward` (returns a `net.Conn`), `VNC`, `CACert`.
+Denied (and, with `logConnections`, allowed) outbound flows arrive as `net.flow` events.
+See [`networking.md`](networking.md).
+
 ## Errors
 
 RFC 9457 `application/problem+json`; stable `type` URIs, e.g.

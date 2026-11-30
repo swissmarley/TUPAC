@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +84,13 @@ func (a *App) initCmd() *cobra.Command {
   sudo tupac init --system --service-account --storage-root /Volumes/TupacData`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opt.Out = a.Out
+			if opt.TailscaleAuthKey == "-" { // keep the key out of shell history and ps
+				b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4096))
+				if err != nil {
+					return err
+				}
+				opt.TailscaleAuthKey = strings.TrimSpace(string(b))
+			}
 			res, err := initsetup.Run(cmd.Context(), opt)
 			if err != nil {
 				return err
@@ -104,6 +112,7 @@ func (a *App) initCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opt.System, "system", false, "write the system (daemon) configuration; requires root")
 	cmd.Flags().BoolVar(&opt.ServiceAccount, "service-account", false, "create the hidden _tupac service account (macOS, root)")
 	cmd.Flags().BoolVar(&opt.Force, "force", false, "overwrite an existing configuration file")
+	cmd.Flags().StringVar(&opt.TailscaleAuthKey, "tailscale-authkey", "", "Tailscale auth key (tagged tag:tupac) for the embedded tsnet node's first login; \"-\" reads it from stdin")
 	return cmd
 }
 

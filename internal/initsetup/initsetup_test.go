@@ -71,3 +71,32 @@ func TestEnsureServiceAccountPicksFreeID(t *testing.T) {
 		t.Fatalf("expected uid 452, got %q", out.String())
 	}
 }
+
+func TestWriteResolverAndAuthKey(t *testing.T) {
+	cfg := config.Default()
+	dir := t.TempDir()
+	p, err := writeResolver(dir, cfg)
+	if err != nil || p != filepath.Join(dir, "tupac.internal") {
+		t.Fatalf("%s %v", p, err)
+	}
+	b, _ := os.ReadFile(p)
+	if !strings.Contains(string(b), "nameserver 127.0.0.1\nport 5353\n") {
+		t.Fatalf("resolver: %q", b)
+	}
+	cfg.Preview.DNSListen = []string{"tailscale:53"}
+	if p, err := writeResolver(dir, cfg); err != nil || p != "" {
+		t.Fatalf("no local DNS listener: %q %v", p, err)
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	res, err := Run(context.Background(), Options{StorageRoot: root, TailscaleAuthKey: " tskey-auth-abc \n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kp := filepath.Join(root, "tupac", "state", "tsnet", "authkey")
+	fi, err := os.Stat(kp)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("auth key file: %v %v (created %v)", fi, err, res.Created)
+	}
+}

@@ -168,3 +168,36 @@ func TestParsePmset(t *testing.T) {
 		t.Fatalf("%v", v)
 	}
 }
+
+func TestNetworkChecksFollowModes(t *testing.T) {
+	root := t.TempDir()
+	d := macDoctor(t, execx.NewFake(), root)
+	res := byID(Report{Results: d.checkNetwork(context.Background())})
+	if r := res["network.tailscale"]; r.Status != Warn || !strings.Contains(r.Hint, "--tailscale-authkey") {
+		t.Fatalf("tsnet without state: %+v", r)
+	}
+	if r := res["network.egress"]; r.Status != OK {
+		t.Fatalf("netstack egress: %+v", r)
+	}
+	stateDir := filepath.Join(root, "tupac", "state", "tsnet")
+	os.MkdirAll(stateDir, 0o700)
+	os.WriteFile(filepath.Join(stateDir, "tailscaled.state"), []byte("{}"), 0o600)
+	d.Cfg.Network.Mode = "nat"
+	d.Cfg.Preview.Mode = "acme"
+	res = byID(Report{Results: d.checkNetwork(context.Background())})
+	if res["network.tailscale"].Status != OK || res["network.egress"].Status != Warn || res["network.preview"].Status != Fail {
+		t.Fatalf("modes: %+v", res)
+	}
+	d.Getenv = func(k string) string {
+		if k == "CLOUDFLARE_API_TOKEN" {
+			return "x"
+		}
+		return ""
+	}
+	d.Cfg.Tailscale.Mode = "off"
+	d.Cfg.Preview.Mode = "tailnet-path"
+	res = byID(Report{Results: d.checkNetwork(context.Background())})
+	if res["network.preview"].Status != Fail || res["network.tailscale"].Status != Info {
+		t.Fatalf("tailnet-path without tailscale: %+v", res)
+	}
+}

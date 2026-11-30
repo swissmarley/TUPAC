@@ -101,9 +101,10 @@ type tsnetNode struct {
 	ready chan struct{}
 	log   *slog.Logger
 
-	mu    sync.Mutex
-	addrs []netip.Addr
-	name  string
+	mu      sync.Mutex
+	addrs   []netip.Addr
+	name    string
+	keyFile string
 }
 
 func openTSNet(cfg config.Tailscale, stateDir string, log *slog.Logger) (Node, error) {
@@ -115,6 +116,10 @@ func openTSNet(cfg config.Tailscale, stateDir string, log *slog.Logger) (Node, e
 		return nil, err
 	}
 	authKey := os.Getenv("TS_AUTHKEY")
+	defaultKey := filepath.Join(dir, "authkey") // written by `tupac init --tailscale-authkey`
+	if b, err := os.ReadFile(defaultKey); err == nil && cfg.AuthKeyFile == "" {
+		authKey = strings.TrimSpace(string(b))
+	}
 	if cfg.AuthKeyFile != "" {
 		b, err := os.ReadFile(cfg.AuthKeyFile)
 		if err != nil {
@@ -131,7 +136,7 @@ func openTSNet(cfg config.Tailscale, stateDir string, log *slog.Logger) (Node, e
 	if hostname == "" {
 		hostname = "tupac"
 	}
-	n := &tsnetNode{ready: make(chan struct{}), log: log}
+	n := &tsnetNode{ready: make(chan struct{}), log: log, keyFile: defaultKey}
 	n.srv = &tsnet.Server{
 		Dir: dir, Hostname: hostname, AuthKey: authKey, ControlURL: cfg.ControlURL,
 		UserLogf: func(format string, args ...any) {
@@ -166,6 +171,10 @@ func (n *tsnetNode) waitUp() {
 	}
 	n.mu.Unlock()
 	n.log.Info("tailscale: tsnet node up", "name", n.name, "addrs", n.addrs)
+	// The node identity is now in the state directory; the one-time auth key is not needed.
+	if err := os.Remove(n.keyFile); err == nil {
+		n.log.Info("tailscale: removed the stored auth key after login")
+	}
 	close(n.ready)
 }
 

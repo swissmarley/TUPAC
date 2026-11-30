@@ -41,7 +41,7 @@ func (d *redirectDialer) DialContext(ctx context.Context, network, address strin
 	return nd.DialContext(ctx, "tcp", d.tcp)
 }
 
-func echoTCP(t *testing.T) string {
+func echoTCP(t testing.TB) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func echoTCP(t *testing.T) string {
 	return l.Addr().String()
 }
 
-func echoUDP(t *testing.T) string {
+func echoUDP(t testing.TB) string {
 	c, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func echoUDP(t *testing.T) string {
 }
 
 // fakeDNS answers A queries from a fixed table.
-func fakeDNS(t *testing.T, table map[string]string) string {
+func fakeDNS(t testing.TB, table map[string]string) string {
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ type env struct {
 	flows  chan netstack.FlowEvent
 }
 
-func setup(t *testing.T, pol *netstack.Policy) *env {
+func setup(t testing.TB, pol *netstack.Policy) *env {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "tpcns")
 	if err != nil {
@@ -135,7 +135,7 @@ func setup(t *testing.T, pol *netstack.Policy) *env {
 	return &env{m: m, ep: ep, guest: g, dialer: d, flows: flows}
 }
 
-func ctx(t *testing.T) context.Context {
+func ctx(t testing.TB) context.Context {
 	c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	return c
@@ -365,5 +365,33 @@ func TestDialGuestDHCPPolicyUpdateAndKillSwitch(t *testing.T) {
 	}
 	if e.ep.Stats.FramesIn.Load() == 0 || e.ep.Stats.Denied.Load() == 0 {
 		t.Error("stats not recorded")
+	}
+}
+
+// BenchmarkGuestEgressThroughput measures bulk TCP from a (simulated) guest through the
+// netstack, the policy engine and the host dialer to a local echo server and back
+// (RFC 0001 exit criterion: netstack >= 1 Gbps). b.SetBytes counts one direction.
+func BenchmarkGuestEgressThroughput(b *testing.B) {
+	e := setup(b, func() *netstack.Policy { p, _ := netstack.NewPolicy(netstack.InternetOnly, nil, nil, false); return p }())
+	c, err := e.guest.DialTCP(ctx(b), netip.MustParseAddrPort("93.184.216.34:80"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer c.Close()
+	chunk := make([]byte, 64<<10)
+	done := make(chan int64)
+	go func() {
+		n, _ := io.CopyN(io.Discard, c, int64(b.N)*int64(len(chunk)))
+		done <- n
+	}()
+	b.SetBytes(int64(len(chunk)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := c.Write(chunk); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if n := <-done; n != int64(b.N)*int64(len(chunk)) {
+		b.Fatalf("echoed %d bytes", n)
 	}
 }

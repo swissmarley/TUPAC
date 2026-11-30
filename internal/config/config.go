@@ -190,7 +190,7 @@ type VMM struct {
 func Default() Config {
 	return Config{
 		Server: Server{
-			Listen:     []string{"unix:///var/tupac/run/tupacd.sock", "127.0.0.1:7443"},
+			Listen:     []string{"unix:///var/tupac/run/tupacd.sock", "127.0.0.1:7443", "tailscale:7443"},
 			Role:       "all",
 			RuntimeDir: "/var/tupac/run",
 			RateLimit:  50,
@@ -233,7 +233,7 @@ func DefaultUser() Config {
 	c.Storage.Root = filepath.Join(home, ".tupac")
 	// Unix socket paths are limited to 104 bytes on macOS, so keep the runtime dir short.
 	c.Server.RuntimeDir = filepath.Join("/tmp", fmt.Sprintf("tupac-%d", os.Getuid()))
-	c.Server.Listen = []string{"unix://" + filepath.Join(c.Server.RuntimeDir, "tupacd.sock"), "127.0.0.1:7443"}
+	c.Server.Listen = []string{"unix://" + filepath.Join(c.Server.RuntimeDir, "tupacd.sock"), "127.0.0.1:7443", "tailscale:7443"}
 	c.Logging.Format = "text"
 	return c
 }

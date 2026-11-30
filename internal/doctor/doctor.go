@@ -449,33 +449,93 @@ func (d *Doctor) tailscaleBinary() string {
 }
 
 func (d *Doctor) checkNetwork(ctx context.Context) []Result {
-	ts := Result{ID: "network.tailscale", Area: "network", Title: "Tailscale"}
-	if bin := d.tailscaleBinary(); bin == "" {
-		ts.Status, ts.Detail = Warn, "Tailscale not installed"
-		ts.Hint = "install Tailscale for zero-trust remote access (or use tailscale.mode = \"tsnet\" in Phase 4)"
-	} else if res, ok := d.run(ctx, bin, "status", "--json"); ok && res.ExitCode == 0 {
-		var st struct {
-			BackendState   string `json:"BackendState"`
-			MagicDNSSuffix string `json:"MagicDNSSuffix"`
-			Self           struct {
-				DNSName string `json:"DNSName"`
-			} `json:"Self"`
+	ts := Result{ID: "network.tailscale", Area: "network", Title: "Tailscale (" + d.Cfg.Tailscale.Mode + " mode)"}
+	switch d.Cfg.Tailscale.Mode {
+	case "off":
+		ts.Status, ts.Detail = Info, "disabled: TUPAC is reachable on this Mac only"
+		ts.Hint = "set tailscale.mode = \"tsnet\" for zero-trust remote access"
+	case "tsnet":
+		dir := d.Cfg.Tailscale.StateDir
+		if dir == "" {
+			dir = filepath.Join(d.Cfg.Storage.Root, "tupac", "state", "tsnet")
 		}
-		if json.Unmarshal([]byte(res.Stdout), &st) == nil && st.BackendState == "Running" {
-			ts.Status, ts.Detail = OK, "connected as "+strings.TrimSuffix(st.Self.DNSName, ".")
+		_, stErr := os.Stat(filepath.Join(dir, "tailscaled.state"))
+		switch {
+		case stErr == nil:
+			ts.Status, ts.Detail = OK, "embedded node set up ("+dir+")"
+		case d.Cfg.Tailscale.AuthKeyFile != "" || d.Getenv("TS_AUTHKEY") != "":
+			ts.Status, ts.Detail = Info, "auth key configured: the node joins the tailnet on first daemon start"
+		default:
+			ts.Status, ts.Detail = Warn, "embedded node not set up yet: TUPAC is only reachable locally"
+			ts.Hint = "create a tagged auth key (tag:tupac) in the Tailscale admin console, then `tupac init --tailscale-authkey <key>`"
+		}
+	default: // host
+		if bin := d.tailscaleBinary(); bin == "" {
+			ts.Status, ts.Detail = Fail, "Tailscale not installed"
+			ts.Hint = "install the Tailscale app, or use tailscale.mode = \"tsnet\""
+		} else if res, ok := d.run(ctx, bin, "status", "--json"); ok && res.ExitCode == 0 {
+			var st struct {
+				BackendState string `json:"BackendState"`
+				Self         struct {
+					DNSName string `json:"DNSName"`
+				} `json:"Self"`
+			}
+			if json.Unmarshal([]byte(res.Stdout), &st) == nil && st.BackendState == "Running" {
+				ts.Status, ts.Detail = OK, "connected as "+strings.TrimSuffix(st.Self.DNSName, ".")
+			} else {
+				ts.Status, ts.Detail = Warn, "installed but not connected (state "+st.BackendState+")"
+			}
 		} else {
-			ts.Status, ts.Detail = Warn, "installed but not connected (state "+st.BackendState+")"
+			ts.Status, ts.Detail = Warn, "tailscale status failed"
+		}
+	}
+	out := []Result{ts}
+
+	egress := Result{ID: "network.egress", Area: "network", Title: "Egress enforcement"}
+	if d.Cfg.Network.Mode == "nat" {
+		egress.Status, egress.Detail = Warn, "network.mode = nat: guests use Apple NAT, egress rules and internet-only are not enforced"
+		egress.Hint = "use network.mode = \"netstack\" (default)"
+		if d.Cfg.Network.AllowUnenforced {
+			egress.Detail += "; allow_unenforced lets internet-only sandboxes reach the LAN"
 		}
 	} else {
-		ts.Status, ts.Detail = Warn, "tailscale status failed"
+		egress.Status, egress.Detail = OK, "user-space netstack per sandbox (default profile "+d.Cfg.Network.DefaultProfile+")"
 	}
+	out = append(out, egress)
+
+	pv := Result{ID: "network.preview", Area: "network", Title: "Preview URLs (" + d.Cfg.Preview.Mode + ")"}
+	switch d.Cfg.Preview.Mode {
+	case "internal-ca":
+		pv.Status, pv.Detail = OK, "https://<port>-<id>."+d.Cfg.Preview.BaseDomain+" signed by the name-constrained TUPAC CA"
+		if d.Goos == "darwin" {
+			if _, err := os.Stat("/etc/resolver/" + d.Cfg.Preview.BaseDomain); err != nil {
+				pv.Status = Warn
+				pv.Detail += "; this Mac does not resolve *." + d.Cfg.Preview.BaseDomain
+				pv.Hint = "sudo tupac init (writes /etc/resolver/" + d.Cfg.Preview.BaseDomain + "), add a Tailscale split-DNS entry for remote clients, and run `tupac ca install` on each client"
+			}
+		}
+	case "acme":
+		if d.Getenv(d.Cfg.Preview.ACME.TokenEnv) == "" {
+			pv.Status, pv.Detail = Fail, "DNS provider token "+d.Cfg.Preview.ACME.TokenEnv+" is not set"
+			pv.Hint = "export it in the daemon's environment (launchd plist EnvironmentVariables)"
+		} else {
+			pv.Status, pv.Detail = OK, "Let's Encrypt wildcard for *."+d.Cfg.Preview.BaseDomain+" via DNS-01 ("+d.Cfg.Preview.ACME.Provider+")"
+		}
+	case "tailnet-path":
+		pv.Status, pv.Detail = Info, "https://<node>.ts.net/preview/<id>/<port>/ (apps that assume / may break)"
+		if d.Cfg.Tailscale.Mode == "off" {
+			pv.Status, pv.Hint = Fail, "tailnet-path needs Tailscale"
+		}
+	}
+	out = append(out, pv)
+
 	fw := Result{ID: "network.firewall", Area: "network", Title: "Application firewall"}
 	if res, ok := d.run(ctx, "/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate"); ok {
 		fw.Status, fw.Detail = Info, strings.TrimSpace(res.Stdout)
 	} else {
 		fw.Status, fw.Detail = Skip, "socketfilterfw unavailable"
 	}
-	return []Result{ts, fw}
+	return append(out, fw)
 }
 
 func (d *Doctor) checkAccounts(ctx context.Context) []Result {

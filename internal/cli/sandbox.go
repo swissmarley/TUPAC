@@ -27,7 +27,8 @@ func (a *App) sandboxCmd() *cobra.Command {
 	c.AddCommand(a.sbCreateCmd(), a.sbLsCmd(), a.sbGetCmd(), a.sbExecCmd(), a.sbSSHCmd(), a.sbCpCmd(), a.sbLogsCmd(), a.sbStatsCmd(), a.sbLabelCmd(),
 		a.sbActionCmd("start", "Start a stopped sandbox"), a.sbActionCmd("stop", "Stop a sandbox (keeps its disk)"),
 		a.sbActionCmd("sleep", "Save memory to disk and release CPU/RAM (and the macOS slot)"), a.sbActionCmd("wake", "Resume a sleeping sandbox"),
-		a.sbActionCmd("rm", "Destroy a sandbox and reclaim its disk"))
+		a.sbActionCmd("rm", "Destroy a sandbox and reclaim its disk"),
+		a.sbPortsCmd(), a.sbPreviewCmd(), a.sbEgressCmd(), a.sbPortForwardCmd(), a.sbVNCCmd())
 	return c
 }
 
@@ -81,13 +82,15 @@ func (a *App) sbCreateCmd() *cobra.Command {
 		req                               types.CreateSandboxRequest
 		memory, disk, network, fromSnap   string
 		envs, volumes, toolchains, labels []string
-		queue, noWait                     bool
+		allow, deny, previews             []string
+		queue, noWait, logConns, noWake   bool
 		ttl, autoSleep, timeout           time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "create --image REF",
 		Short: "Create and boot a sandbox",
-		Example: `  tupac sandbox create --image ubuntu:24.04 --name agent-1 --memory 2GiB --network bridge
+		Example: `  tupac sandbox create --image ubuntu:24.04 --name agent-1 --memory 2GiB
+  tupac sandbox create --image python:3.12 --allow pypi.org --allow files.pythonhosted.org --preview 8000
   tupac sandbox create --image macos-15-tupac --network isolated --queue
   tupac sandbox create --from-snapshot snp-xxxxxxxxxx --name fork-1`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -132,6 +135,20 @@ func (a *App) sbCreateCmd() *cobra.Command {
 				req.Mounts = append(req.Mounts, m)
 			}
 			req.Toolchains, req.Network.Profile = toolchains, network
+			if len(allow)+len(deny) > 0 || logConns {
+				req.Network.Egress = &types.Egress{Allow: allow, Deny: deny, LogConnections: logConns}
+			}
+			for _, p := range previews {
+				ps, err := parsePreviewFlag(p)
+				if err != nil {
+					return err
+				}
+				req.Previews = append(req.Previews, ps)
+			}
+			if noWake {
+				f := false
+				req.Lifecycle.WakeOnRequest = &f
+			}
 			if queue {
 				req.Scheduling.OnCapacity = "queue"
 			}
@@ -181,7 +198,12 @@ func (a *App) sbCreateCmd() *cobra.Command {
 	f.IntVar(&req.Resources.CPU, "cpu", 0, "vCPUs (default from config/image)")
 	f.StringVar(&memory, "memory", "", "memory, e.g. 2GiB")
 	f.StringVar(&disk, "disk", "", "disk size, e.g. 20GiB")
-	f.StringVar(&network, "network", "bridge", "network profile: bridge (trusted NAT) | isolated | internet-only (Phase 4)")
+	f.StringVar(&network, "network", "", "network profile: internet-only (public internet only) | isolated (no egress) | bridge (trusted: LAN too); default from server config")
+	f.StringArrayVar(&allow, "allow", nil, "egress allowlist entry: CIDR, IP or domain, optionally :port (repeatable)")
+	f.StringArrayVar(&deny, "deny", nil, "egress denylist entry (repeatable, wins over --allow)")
+	f.BoolVar(&logConns, "log-connections", false, "emit a net.flow event for every outbound flow")
+	f.StringArrayVar(&previews, "preview", nil, "create a preview for PORT[:private|tailnet|public] (repeatable)")
+	f.BoolVar(&noWake, "no-wake", false, "do not wake the sandbox when preview traffic arrives while it sleeps")
 	f.StringArrayVarP(&envs, "env", "e", nil, "environment variable KEY=VALUE (repeatable)")
 	f.StringArrayVarP(&labels, "label", "l", nil, "label KEY=VALUE (repeatable)")
 	f.StringArrayVar(&volumes, "volume", nil, "virtio-fs mount NAME:/target or /host/path:/target (repeatable)")

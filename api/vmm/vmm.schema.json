@@ -48,7 +48,8 @@
       "properties": {
         "mode": { "enum": ["none", "nat", "filehandle"] },
         "macAddress": { "type": "string" },
-        "socketPath": { "type": "string", "description": "unixgram endpoint of the TUPAC netstack (filehandle mode, Phase 4)" }
+        "socketPath": { "type": "string", "description": "unixgram socket of the TUPAC netstack frames are sent to (filehandle mode)" },
+        "localSocket": { "type": "string", "description": "unixgram socket tupac-vmm binds to receive frames (filehandle mode); both paths are fixed so either side can restart" }
       }
     },
     "vsock": {

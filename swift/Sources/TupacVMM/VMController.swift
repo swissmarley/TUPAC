@@ -12,6 +12,8 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
     /// Live vsock connections must be retained until both pump directions finish.
     private var connections: [ObjectIdentifier: VZVirtioSocketConnection] = [:]
     private let connLock = NSLock()
+    /// Netstack frame relays (file-handle NICs), alive for the VM's lifetime.
+    private var relays: [FrameRelay] = []
 
     init(spec: VMSpec) {
         self.spec = spec
@@ -22,7 +24,10 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
     func boot() {
         let config: VZVirtualMachineConfiguration
         do {
-            config = try ConfigBuilder(spec: spec).build()
+            let builder = ConfigBuilder(spec: spec)
+            config = try builder.build()
+            relays = builder.relays
+            relays.forEach { $0.start() }
         } catch {
             finish(.configError, "invalid-config", "\(error)")
             return

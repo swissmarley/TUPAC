@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -27,8 +28,13 @@ type Options struct {
 	System         bool
 	ServiceAccount bool
 	Force          bool
-	Out            io.Writer
-	Runner         execx.Runner
+	// TailscaleAuthKey is stored (0600) for the embedded tsnet node's first login.
+	TailscaleAuthKey string
+	// ResolverDir is where macOS per-domain resolver files live ("" = /etc/resolver;
+	// written only with System).
+	ResolverDir string
+	Out         io.Writer
+	Runner      execx.Runner
 }
 
 // Result describes what Run did.
@@ -121,6 +127,29 @@ func Run(ctx context.Context, opt Options) (Result, error) {
 		res.Created = append(res.Created, res.ConfigPath)
 	}
 
+	if opt.TailscaleAuthKey != "" {
+		dir := cfg.Tailscale.StateDir
+		if dir == "" {
+			dir = filepath.Join(l.State(), "tsnet")
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return res, err
+		}
+		kp := filepath.Join(dir, "authkey")
+		if err := os.WriteFile(kp, []byte(strings.TrimSpace(opt.TailscaleAuthKey)+"\n"), 0o600); err != nil {
+			return res, err
+		}
+		res.Created = append(res.Created, kp)
+		fmt.Fprintln(opt.Out, "stored the Tailscale auth key; tupacd joins the tailnet on its next start (the key file is deleted after login)")
+	}
+	if opt.System && runtime.GOOS == "darwin" && cfg.Preview.Mode == "internal-ca" {
+		if p, err := writeResolver(opt.ResolverDir, cfg); err != nil {
+			fmt.Fprintln(opt.Out, "warning: could not write the preview resolver:", err)
+		} else if p != "" {
+			res.Created = append(res.Created, p)
+		}
+	}
+
 	if opt.ServiceAccount {
 		if runtime.GOOS != "darwin" || os.Geteuid() != 0 {
 			return res, errors.New("--service-account requires macOS and root")
@@ -136,6 +165,31 @@ func Run(ctx context.Context, opt Options) (Result, error) {
 	}
 	res.Config = cfg
 	return res, nil
+}
+
+// writeResolver points macOS at TUPAC's DNS responder for the preview base domain
+// (/etc/resolver/<base>: "nameserver 127.0.0.1", "port <n>"), so preview URLs resolve on
+// the host itself. Remote clients use Tailscale split DNS instead.
+func writeResolver(dir string, cfg config.Config) (string, error) {
+	if dir == "" {
+		dir = "/etc/resolver"
+	}
+	for _, l := range cfg.Preview.DNSListen {
+		host, port, err := net.SplitHostPort(l)
+		if err != nil || strings.HasPrefix(l, "tailscale:") {
+			continue
+		}
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+		p := filepath.Join(dir, cfg.Preview.BaseDomain)
+		body := fmt.Sprintf("# written by tupac init: preview URLs resolve via tupacd\nnameserver %s\nport %s\n", host, port)
+		return p, os.WriteFile(p, []byte(body), 0o644)
+	}
+	return "", nil
 }
 
 func userConfigPath() string {

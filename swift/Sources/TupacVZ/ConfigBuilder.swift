@@ -4,8 +4,10 @@ import Virtualization
 /// Builds a VZVirtualMachineConfiguration from a VMSpec. Device surface is deliberately
 /// minimal (RFC 0001 §4): block, net (optional), vsock, console, entropy, balloon, plus
 /// opt-in virtio-fs shares/Rosetta and, for macOS guests, graphics + input.
-public struct ConfigBuilder {
+public final class ConfigBuilder {
     public let spec: VMSpec
+    /// Frame relays for file-handle NICs; the caller starts them and keeps them alive.
+    public private(set) var relays: [FrameRelay] = []
 
     public init(spec: VMSpec) { self.spec = spec }
 
@@ -45,8 +47,20 @@ public struct ConfigBuilder {
             }
             c.networkDevices = [n]
         case "filehandle":
-            // Phase 4: frames are relayed to the TUPAC user-space netstack.
-            throw VMMError.unsupported("network mode filehandle arrives with the Phase 4 netstack")
+            // Frames are relayed to the TUPAC user-space netstack, which enforces egress policy.
+            guard let netPath = spec.network.socketPath, let localPath = spec.network.localSocket else {
+                throw VMMError.config("filehandle network needs socketPath and localSocket")
+            }
+            let relay = try FrameRelay(localPath: localPath, netstackPath: netPath)
+            let n = VZVirtioNetworkDeviceConfiguration()
+            let att = VZFileHandleNetworkDeviceAttachment(fileHandle: relay.vmFileHandle)
+            att.maximumTransmissionUnit = 1500
+            n.attachment = att
+            if let mac = spec.network.macAddress, let addr = VZMACAddress(string: mac) {
+                n.macAddress = addr
+            }
+            c.networkDevices = [n]
+            relays.append(relay)
         default:
             throw VMMError.config("unknown network mode \(spec.network.mode)")
         }

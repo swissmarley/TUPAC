@@ -6,9 +6,9 @@ cloud: API-driven, isolated **Linux microVM** and **macOS** sandboxes (create, e
 snapshot, teardown) built on Apple's `Virtualization.framework`, with zero-trust networking over
 Tailscale and HTTPS preview URLs.
 
-> **Status:** Phases 2–3 implemented (engine, drivers, guest agent, REST/WebSocket/SSE API,
-> SQLite state, auth, CLI, Go SDK); validation on a real Mac pending. Networking isolation and
-> preview URLs are Phase 4.
+> **Status:** Phases 2–4 implemented (engine, drivers, guest agent, REST/WebSocket/SSE API,
+> SQLite state, auth, CLI, Go SDK, per-sandbox network isolation, HTTPS previews, internal CA,
+> Tailscale); validation on a real Mac pending. The macOS app/dashboard and multi-node are Phase 5.
 
 ## What works today
 
@@ -28,6 +28,16 @@ Tailscale and HTTPS preview URLs.
   interactive WebSocket with PTY), background processes, files (raw, tar, multipart), APFS
   snapshots (disk + memory, restore, fork), SSE events with replay, API keys with scopes and
   label selectors, Idempotency-Key, kill switch, Prometheus metrics. Go SDK in `pkg/client`.
+- **Network isolation** per sandbox: a user-space TCP/IP stack (gVisor netstack) behind every
+  guest NIC enforces `isolated` / `internet-only` / `bridge` plus allow/deny rules (CIDR, IP,
+  domain, port), filtering DNS, live rule updates and an instant egress kill switch — no root,
+  no `pf`, identical for Linux and macOS guests.
+- **Preview URLs** `https://3000-sbx-….tupac.internal` routed into the guest's own network (no
+  host ports): private (API key, one-time link, tailnet identity), tailnet or public access,
+  WebSockets, wake-on-request; TLS from a name-constrained internal CA, Let's Encrypt (DNS-01)
+  or Tailscale. Port-forward and VNC over WebSocket, guest port discovery.
+- **Tailscale**: embedded `tsnet` node or the host app; API, previews and preview DNS on the
+  tailnet, WhoIs identities mapped to scopes.
 
 ## Quick start (on the Mac)
 
@@ -36,8 +46,9 @@ make build
 tupac init --storage-root /Volumes/TupacData && tupac doctor --fix
 tupac guest install --kernel <Image>                # see guest/kernel/README.md
 tupac up                                            # or: sudo tupac service install
-tupac sandbox create --image ubuntu:24.04 --name dev --network bridge
+tupac sandbox create --image ubuntu:24.04 --name dev --preview 8000
 tupac sandbox ssh dev
+tupac ca install && tupac sandbox preview open dev 8000
 ```
 
 Full walkthrough and validation spikes: [`docs/guides/phase2-mac.md`](docs/guides/phase2-mac.md).
@@ -55,4 +66,5 @@ make lint
 - Architecture & repository blueprint: [`docs/rfc/0001-architecture.md`](docs/rfc/0001-architecture.md)
 - Phase 2 on a real Mac: [`docs/guides/phase2-mac.md`](docs/guides/phase2-mac.md)
 - API guide (auth, curl, WebSocket, SDK): [`docs/guides/api.md`](docs/guides/api.md)
+- Networking, previews, Tailscale (+ Phase 4 checks on the Mac): [`docs/guides/networking.md`](docs/guides/networking.md)
 - Guest kernel: [`guest/kernel/README.md`](guest/kernel/README.md)

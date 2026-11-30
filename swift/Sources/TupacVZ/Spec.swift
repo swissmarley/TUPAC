@@ -51,7 +51,8 @@ public struct VMSpec: Codable {
     public struct Network: Codable {
         public var mode: String  // "none" | "nat" | "filehandle"
         public var macAddress: String?
-        public var socketPath: String?
+        public var socketPath: String?   // netstack's socket (filehandle mode)
+        public var localSocket: String?  // socket tupac-vmm binds (filehandle mode)
     }
 
     public struct Vsock: Codable {

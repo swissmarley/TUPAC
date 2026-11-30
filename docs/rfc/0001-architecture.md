@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | r4 — Phases 2–3 implemented (engine, drivers, agent, API, SQLite, CLI); awaiting validation on the Mac |
+| **Status** | r5 — Phases 2–4 implemented (engine, drivers, agent, API, SQLite, CLI, netstack, previews, PKI, Tailscale); awaiting validation on the Mac |
 | **Scope** | Whole system: compute, control plane, networking, storage, host ops, clustering |
 | **Targets** | macOS 15+ on Apple Silicon (`arm64`); feature-detected extras on macOS 26+ |
 | **Supersedes** | — |
@@ -1086,3 +1086,15 @@ exposing sandbox tools to AI agents — Phase 3 stretch).
 | 2026-11-29 | Phase 3: kill switch = freeze admissions + pause/stop/kill VMs, persisted across daemon restarts; the egress cut joins in Phase 4 |
 | 2026-11-29 | Phase 3: TCP listeners must be loopback unless `server.tls_cert/tls_key` are set; `0.0.0.0`/`::` are always refused. A Unix-socket caller running as the daemon user or root is a local admin (peer credentials) |
 | 2026-11-29 | Phase 3: image index stays a JSON file next to the images; the operation journal (§9.4 `operations`) is deferred — teardown resumes via the `destroying` state instead |
+| 2026-11-30 | Phase 4: `network.mode = "netstack"` (default) gives **every** sandbox a file-handle NIC into its own gVisor stack — `isolated` included, so previews work with all egress dropped. `nat` remains a trusted fast path (no policy; `internet-only` refused there) |
+| 2026-11-30 | Phase 4: guest addressing is fixed per sandbox (`192.168.127.2/24`, gateway/DNS `.1`); Linux gets it on the kernel command line, macOS via the netstack's DHCP server. Each sandbox is its own L2 island, so identical addresses never collide |
+| 2026-11-30 | Phase 4: egress policy order — always-denied (loopback, link-local/metadata, multicast) → host's own addresses → `isolated` → deny rules → allowlist → `internet-only` non-public deny. Domain rules match the names the guest resolved through the gateway DNS (answers recorded per sandbox); a domain allowlist cannot open private addresses, an explicit CIDR can |
+| 2026-11-30 | Phase 4: DNS forwarder refuses names outside a domain-only allowlist and strips private answers in `internet-only` (DNS-rebinding defence); NAT64 / IPv4-mapped destinations are canonicalized before policy |
+| 2026-11-30 | Phase 4: tupac-vmm relays frames between a `SOCK_DGRAM` socketpair (VZ side) and fixed unixgram paths (`vnet.sock` ↔ `net.sock`), so tupacd can restart while VMs keep running; adoption re-attaches the netstack |
+| 2026-11-30 | Phase 4: the kill switch cuts egress first (closes every tracked flow, refuses new ones), then freezes/stops VMs |
+| 2026-11-30 | Phase 4: previews are persisted (`previews` table, one per sandbox port) and routed by host `{port}-{id}.{base}` (or `/preview/{id}/{port}/` in `tailnet-path`); the primary preview `{id}.{base}` is the lowest port |
+| 2026-11-30 | Phase 4: private previews authenticate by API key (`sandbox:read` + selector), a mapped tailnet identity, or a single-use 5-minute login link that sets a host-scoped `__Host-` session cookie (HMAC-signed, default 12 h). TUPAC credentials (Authorization, session cookie) are stripped before reaching the guest. `public` previews need the admin scope |
+| 2026-11-30 | Phase 4: the internal CA is name-constrained to the base domain **and** to loopback + Tailscale ranges (`127/8`, `::1`, `100.64/10`, `fd7a:115c:a1e0::/48`); one serving certificate (`*.base`, `base`, `api.base`, node addresses) valid 180 days, renewed 30 days before expiry. `tupac ca install` is trust-on-first-use with a fingerprint check |
+| 2026-11-30 | Phase 4: listener specs `tailscale:<port>` bind on the tailnet once Tailscale is up (tsnet node or host app); defaults API `tailscale:7443`, previews `127.0.0.1:8443` + `tailscale:443`, preview DNS `127.0.0.1:5353` + `tailscale:53`. `tupac init --system` writes `/etc/resolver/<base>` for the host itself |
+| 2026-11-30 | Phase 4: tsnet starts only with a stored node identity or an auth key (`tupac init --tailscale-authkey`, deleted after first login), so a fresh install never blocks on an interactive login |
+| 2026-11-30 | Phase 4: VNC = tunnel to the macOS guest's own Screen Sharing (port 5900) through the netstack; no private VZ APIs |
