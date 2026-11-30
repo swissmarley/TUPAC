@@ -138,6 +138,8 @@ type Scheduling struct {
 	OnCapacity   string   `json:"onCapacity,omitempty"` // reject | queue
 	QueueTimeout Duration `json:"queueTimeout,omitempty"`
 	Priority     int      `json:"priority,omitempty"`
+	// Node pins the sandbox to a cluster node (ID or name).
+	Node string `json:"node,omitempty"`
 }
 
 // Source selects what the sandbox disk is created from.
@@ -493,4 +495,45 @@ type Problem struct {
 	Instance string         `json:"instance,omitempty"`
 	Slots    *Slots         `json:"slots,omitempty"`
 	Extra    map[string]any `json:"-"`
+}
+
+// Node is a cluster member (the local node included).
+type Node struct {
+	ID       string     `json:"id"`
+	Name     string     `json:"name"`
+	State    string     `json:"state"` // ready | draining | down
+	Local    bool       `json:"local,omitempty"`
+	APIURL   string     `json:"apiUrl,omitempty"`
+	Version  string     `json:"version,omitempty"`
+	Cordoned bool       `json:"cordoned,omitempty"`
+	Frozen   bool       `json:"frozen,omitempty"`
+	JoinedAt time.Time  `json:"joinedAt"`
+	LastSeen *time.Time `json:"lastSeen,omitempty"`
+	Capacity *Capacity  `json:"capacity,omitempty"`
+	// Sandboxes is the number of non-destroyed sandboxes on the node.
+	Sandboxes int `json:"sandboxes"`
+}
+
+// NodeList lists nodes.
+type NodeList struct {
+	Items []Node `json:"items"`
+}
+
+// CreateJoinTokenRequest is the body of POST /v1/nodes/join-tokens.
+type CreateJoinTokenRequest struct {
+	TTL Duration `json:"ttl,omitempty"` // default 1h
+}
+
+// JoinToken is a one-time token for `tupac node join`. It embeds the controller's cluster
+// endpoints and the cluster CA fingerprint, so it is all a new worker needs.
+type JoinToken struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Command   string    `json:"command"`
+}
+
+// DrainRequest is the body of POST /v1/nodes/{id}/drain.
+type DrainRequest struct {
+	// Sleep also puts the node's running sandboxes to sleep.
+	Sleep bool `json:"sleep,omitempty"`
 }

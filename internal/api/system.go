@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,15 +33,24 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request, p *auth.Principal)
 	v := version.Get()
 	return writeJSON(w, http.StatusOK, types.Info{
 		Version: v.Version, Commit: v.Commit, HostOS: runtime.GOOS, HostArch: runtime.GOARCH, NodeID: engine.NodeID,
-		Features: []string{"linux-microvm", "macos-vm", "exec-ws", "exec-ndjson", "files", "snapshots", "events-sse", "idempotency"},
+		Features: s.features(),
 		Uptime:   types.Duration(time.Since(s.Started).Round(time.Second)), Caller: p.ID(), Scopes: p.Scopes,
 	})
 }
 
 func (s *Server) capacity(w http.ResponseWriter, r *http.Request, _ *auth.Principal) error {
-	c, err := s.Engine.Capacity(r.Context())
+	out, err := s.localCapacity(r.Context())
 	if err != nil {
 		return err
+	}
+	return writeJSON(w, http.StatusOK, out)
+}
+
+// localCapacity reports this node's capacity.
+func (s *Server) localCapacity(ctx context.Context) (types.Capacity, error) {
+	c, err := s.Engine.Capacity(ctx)
+	if err != nil {
+		return types.Capacity{}, err
 	}
 	out := types.Capacity{
 		MacOSSlots: types.Slots{Total: c.Slots.Total, Used: c.Slots.Used, Foreign: c.Slots.Foreign, Queued: c.Slots.Queued},
@@ -50,7 +60,7 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request, _ *auth.Princi
 	for _, d := range c.Drivers {
 		out.Drivers = append(out.Drivers, types.Driver{Name: d.Name, OS: string(d.OS), Available: d.Available, Reason: d.Reason})
 	}
-	return writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 // events streams the event log as Server-Sent Events. Resume with Last-Event-ID (or
@@ -213,6 +223,13 @@ func (s *Server) killSwitchEngage(w http.ResponseWriter, r *http.Request, p *aut
 	if err != nil {
 		return err
 	}
+	if s.Cluster != nil && r.Header.Get(viaHeader) == "" {
+		for node, err := range s.Cluster.KillSwitch(r.Context(), req.Mode) {
+			if err != nil {
+				s.Log.Error("kill switch not applied on node", "node", node, "err", err)
+			}
+		}
+	}
 	return writeJSON(w, http.StatusOK, killSwitchOut(st))
 }
 
@@ -223,6 +240,9 @@ func (s *Server) killSwitchRelease(w http.ResponseWriter, r *http.Request, p *au
 	s.Bus.Publish("audit.killswitch.release", "", p.ID(), nil)
 	if err := s.Engine.ReleaseKillSwitch(r.Context()); err != nil {
 		return err
+	}
+	if s.Cluster != nil && r.Header.Get(viaHeader) == "" {
+		s.Cluster.KillSwitch(r.Context(), "")
 	}
 	return writeJSON(w, http.StatusOK, types.KillSwitch{})
 }
@@ -270,4 +290,15 @@ func (s *Server) revokeKey(w http.ResponseWriter, r *http.Request, p *auth.Princ
 	s.Bus.Publish("audit.key.revoke", r.PathValue("id"), p.ID(), nil)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+func (s *Server) features() []string {
+	f := []string{"linux-microvm", "macos-vm", "exec-ws", "exec-ndjson", "files", "snapshots", "events-sse", "idempotency", "dashboard"}
+	if s.Cfg.Network.Mode != "nat" {
+		f = append(f, "netstack", "egress-policy", "previews", "port-forward", "vnc")
+	}
+	if s.Cluster != nil {
+		f = append(f, "cluster")
+	}
+	return f
 }

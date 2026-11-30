@@ -30,6 +30,7 @@ type Config struct {
 	Network   Network   `toml:"network"`
 	Tailscale Tailscale `toml:"tailscale"`
 	Preview   Preview   `toml:"preview"`
+	Cluster   Cluster   `toml:"cluster"`
 	Logging   Logging   `toml:"logging"`
 	VMM       VMM       `toml:"vmm"`
 	Guest     Guest     `toml:"guest"`
@@ -154,6 +155,20 @@ type Preview struct {
 	// SessionTTL is the lifetime of the browser session a one-time preview link grants.
 	SessionTTL Duration `toml:"session_ttl"`
 	ACME       ACME     `toml:"acme"`
+}
+
+// Cluster configures multi-node operation (RFC 0001 §12).
+type Cluster struct {
+	// Listen is the controller's gRPC endpoint for workers ("tailscale:7444" or host:port;
+	// empty disables accepting workers).
+	Listen []string `toml:"listen"`
+	// WorkerListen is a worker's mTLS API listener, reachable only by the controller.
+	WorkerListen []string `toml:"worker_listen"`
+	// Advertise overrides the API URL a worker reports (default: from WorkerListen).
+	Advertise string `toml:"advertise"`
+	// Heartbeat interval and the silence after which a node is considered down.
+	Heartbeat Duration `toml:"heartbeat"`
+	DownAfter Duration `toml:"down_after"`
 }
 
 // ACME configures DNS-01 wildcard certificates (preview.mode = "acme").
@@ -358,6 +373,12 @@ func (c *Config) Validate() error {
 	}
 	if (c.Preview.CertFile == "") != (c.Preview.KeyFile == "") {
 		errs = append(errs, errors.New("preview.cert_file and preview.key_file must be set together"))
+	}
+	if c.Cluster.Heartbeat <= 0 {
+		c.Cluster.Heartbeat = Duration(5 * 1e9)
+	}
+	if c.Cluster.DownAfter < 3*c.Cluster.Heartbeat {
+		c.Cluster.DownAfter = 6 * c.Cluster.Heartbeat
 	}
 	if c.Preview.SessionTTL <= 0 {
 		c.Preview.SessionTTL = Duration(12 * 60 * 60 * 1e9)

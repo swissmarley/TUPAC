@@ -201,9 +201,6 @@ func (d *Daemon) dnsResponder() *proxy.DNSResponder {
 // serveNetwork starts the preview/DNS servers and, once Tailscale is ready, the tailnet
 // listeners. track registers servers for graceful shutdown.
 func (d *Daemon) serveNetwork(ctx context.Context, apiHandler http.Handler, track func(*http.Server, net.Listener)) {
-	if d.Proxy == nil {
-		return
-	}
 	newSrv := func(h http.Handler) *http.Server {
 		return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	}
@@ -228,6 +225,9 @@ func (d *Daemon) serveNetwork(ctx context.Context, apiHandler http.Handler, trac
 		case <-d.TS.Ready():
 		}
 		for _, p := range d.pending {
+			if d.bindTailnetCluster(ctx, p, apiHandler, track) {
+				continue
+			}
 			switch p.kind {
 			case "dns":
 				pc, err := d.TS.ListenPacket(p.port)
@@ -256,6 +256,8 @@ func (d *Daemon) serveNetwork(ctx context.Context, apiHandler http.Handler, trac
 		}
 	}()
 }
+
+func tlsListener(l net.Listener, c *tls.Config) net.Listener { return tls.NewListener(l, c) }
 
 func (d *Daemon) closeNetwork() {
 	d.mu.Lock()

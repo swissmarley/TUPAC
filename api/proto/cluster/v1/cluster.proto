@@ -1,0 +1,95 @@
+// Controller <-> worker protocol (RFC 0001 §12). Transport: gRPC over TLS on the tailnet.
+// Join authenticates with a one-time token and pins the cluster CA by fingerprint; Session
+// requires the worker's cluster certificate (mutual TLS). Rich payloads (capacity, sandbox
+// summaries, events) are carried as the JSON of the public API types (pkg/types) so the
+// protocol does not duplicate the REST schema.
+syntax = "proto3";
+
+package tupac.cluster.v1;
+
+option go_package = "github.com/swissmarley/tupac/api/gen/cluster/v1;clusterv1";
+
+service Cluster {
+  // Join exchanges a one-time join token and a CSR for a node certificate.
+  rpc Join(JoinRequest) returns (JoinResponse);
+  // Session is the long-lived, worker-initiated control stream.
+  rpc Session(stream WorkerMessage) returns (stream ControllerMessage);
+}
+
+message JoinRequest {
+  string token_id = 1;
+  string secret = 2;
+  bytes csr_der = 3;      // PKCS#10, ECDSA P-256
+  string name = 4;        // human-friendly node name (hostname)
+  string api_url = 5;     // where the controller reaches this worker's API (mTLS)
+}
+
+message JoinResponse {
+  string node_id = 1;
+  bytes cert_pem = 2;      // node certificate (client + server), SAN spiffe://tupac/node/<id>
+  bytes ca_pem = 3;        // cluster CA
+  uint32 heartbeat_ms = 4;
+}
+
+message WorkerMessage {
+  oneof msg {
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+    Renew renew = 3;
+    EventBatch events = 4;
+    CommandResult result = 5;
+  }
+}
+
+message Hello {
+  string name = 1;
+  string version = 2;
+  string api_url = 3;
+}
+
+message Heartbeat {
+  bytes capacity_json = 1;   // types.Capacity
+  bytes sandboxes_json = 2;  // []types.Sandbox (all non-destroyed)
+  bytes previews_json = 3;   // []types.Preview
+  bytes snapshots_json = 4;  // []types.Snapshot
+  repeated string images = 5; // cached image references
+  bool frozen = 6;
+}
+
+message Renew {
+  bytes csr_der = 1;
+}
+
+message EventBatch {
+  bytes events_json = 1; // []types.Event
+}
+
+message CommandResult {
+  string id = 1;
+  string error = 2;
+}
+
+message ControllerMessage {
+  oneof msg {
+    Welcome welcome = 1;
+    Command command = 2;
+    Renewed renewed = 3;
+  }
+}
+
+message Welcome {
+  string node_id = 1;
+  uint32 heartbeat_ms = 2;
+}
+
+message Command {
+  string id = 1;
+  // drain (arg "sleep" to also sleep sandboxes) | uncordon | killswitch (arg = mode) |
+  // release | remove
+  string kind = 2;
+  string arg = 3;
+}
+
+message Renewed {
+  bytes cert_pem = 1;
+}

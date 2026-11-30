@@ -119,12 +119,20 @@ func (s *Server) deletePreview(w http.ResponseWriter, r *http.Request, p *auth.P
 }
 
 func (s *Server) previewLink(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {
-	sb, err := s.sandboxFor(r, p)
-	if err != nil {
-		return err
-	}
 	if s.Previews == nil {
 		return &sandbox.Problem{Type: "feature/unsupported", Title: "Preview proxy disabled", Status: 501}
+	}
+	sb, err := s.sandboxFor(r, p)
+	if err != nil && s.Cluster != nil {
+		if _, rs, ok := s.Cluster.Locate(r.PathValue("id")); ok && rs != nil && p.CanAccess(rs.Labels) {
+			if pv, ok := s.Cluster.RemotePreview(rs.ID, r.PathValue("previewId")); ok {
+				s.Bus.Publish("preview.link", rs.ID, p.ID(), map[string]any{"preview": pv.ID, "port": pv.Port, "node": rs.NodeID})
+				return writeJSON(w, http.StatusOK, types.PreviewLink{URL: s.Previews.Link(pv, p.ID()), ExpiresAt: time.Now().Add(proxy.LinkTTL).UTC()})
+			}
+		}
+	}
+	if err != nil {
+		return err
 	}
 	ps, err := s.Engine.ListPreviews(sb.ID)
 	if err != nil {

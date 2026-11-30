@@ -45,7 +45,7 @@ func (s *Server) restoreSnapshot(w http.ResponseWriter, r *http.Request, p *auth
 		return err
 	}
 	s.Bus.Publish("audit.snapshot.restore", req.SnapshotID, p.ID(), map[string]any{"sandboxId": sb.ID})
-	return writeJSON(w, http.StatusOK, toSandbox(out))
+	return writeJSON(w, http.StatusOK, s.withQueue(out))
 }
 
 // snapshotVisible applies the caller's selector through the snapshot's sandbox (if it
@@ -67,6 +67,14 @@ func (s *Server) listSnapshots(w http.ResponseWriter, r *http.Request, p *auth.P
 	for _, sn := range list {
 		if s.snapshotVisible(p, sn) {
 			out = append(out, toSnapshot(sn))
+		}
+	}
+	if s.Cluster != nil && r.Header.Get(viaHeader) == "" && len(p.Selector) == 0 {
+		want := r.URL.Query().Get("sandbox")
+		for _, sn := range s.Cluster.RemoteSnapshots() {
+			if want == "" || sn.SandboxID == want {
+				out = append(out, sn)
+			}
 		}
 	}
 	return writeJSON(w, http.StatusOK, out)

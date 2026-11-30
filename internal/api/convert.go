@@ -32,7 +32,7 @@ func toSandbox(sb *sandbox.Sandbox) types.Sandbox {
 		Lifecycle: types.Lifecycle{TTL: types.Duration(sp.Lifecycle.TTL), AutoSleepAfter: types.Duration(sp.Lifecycle.AutoSleepAfter),
 			RestartPolicy: sp.Lifecycle.RestartPolicy, WakeOnRequest: sp.Lifecycle.WakeOnRequest},
 		Scheduling: types.Scheduling{OnCapacity: sp.Scheduling.OnCapacity, QueueTimeout: types.Duration(sp.Scheduling.QueueTimeout),
-			Priority: sp.Scheduling.Priority},
+			Priority: sp.Scheduling.Priority, Node: sp.Scheduling.Node},
 		GuestIP: sb.GuestIP, NodeID: sb.NodeID, CreatedAt: sb.CreatedAt.UTC(), UpdatedAt: sb.UpdatedAt.UTC(),
 		ExpiresAt: tptr(sb.ExpiresAt), LastActivityAt: tptr(sb.LastActivity),
 	}
@@ -58,7 +58,7 @@ func fromCreate(req types.CreateSandboxRequest) sandbox.Spec {
 		Lifecycle: sandbox.Lifecycle{TTL: req.Lifecycle.TTL.D(), AutoSleepAfter: req.Lifecycle.AutoSleepAfter.D(),
 			RestartPolicy: req.Lifecycle.RestartPolicy, WakeOnRequest: req.Lifecycle.WakeOnRequest},
 		Scheduling: sandbox.Scheduling{OnCapacity: req.Scheduling.OnCapacity, QueueTimeout: req.Scheduling.QueueTimeout.D(),
-			Priority: req.Scheduling.Priority},
+			Priority: req.Scheduling.Priority, Node: req.Scheduling.Node},
 	}
 	for _, m := range req.Mounts {
 		sp.Mounts = append(sp.Mounts, sandbox.Mount{Volume: m.Volume, HostPath: m.HostPath, Target: m.Target, ReadOnly: m.ReadOnly})

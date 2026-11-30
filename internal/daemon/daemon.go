@@ -19,6 +19,7 @@ import (
 
 	"github.com/swissmarley/tupac/internal/api"
 	"github.com/swissmarley/tupac/internal/auth"
+	"github.com/swissmarley/tupac/internal/cluster"
 	"github.com/swissmarley/tupac/internal/config"
 	"github.com/swissmarley/tupac/internal/engine"
 	"github.com/swissmarley/tupac/internal/events"
@@ -28,6 +29,7 @@ import (
 	"github.com/swissmarley/tupac/internal/state"
 	"github.com/swissmarley/tupac/internal/storage"
 	"github.com/swissmarley/tupac/internal/tailscale"
+	"google.golang.org/grpc"
 )
 
 // Daemon is a running tupacd.
@@ -47,6 +49,18 @@ type Daemon struct {
 	TS         tailscale.Node
 	Proxy      *proxy.Server
 	staticCert *tls.Certificate
+
+	// Cluster (Phase 5): controller side (Ctrl, DP) or worker side (Identity, Worker).
+	Ctrl          *cluster.Controller
+	DP            *cluster.DataPlane
+	Identity      *cluster.Identity
+	Worker        *cluster.Worker
+	grpc          *grpc.Server
+	clusterLs     []net.Listener
+	workerLs      []net.Listener
+	workerStarted bool
+	// ClusterAddrs are the controller's bound cluster endpoints (put into join tokens).
+	ClusterAddrs []string
 
 	mu        sync.Mutex
 	servers   []*http.Server
@@ -113,6 +127,9 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*Daemon, error) {
 	d.Cfg = cfg
 	d.API = api.New(d.Engine, d.Auth, d.Bus, d.Store, cfg, log)
 	d.wireAPI(d.API)
+	if err := d.setupCluster(); err != nil {
+		return nil, fmt.Errorf("cluster: %w", err)
+	}
 	d.Engine.RestoreKillSwitch()
 	rep, err := d.Engine.Recover(context.Background())
 	if err != nil {
@@ -219,7 +236,10 @@ func (d *Daemon) Listen() error {
 		d.listeners = append(d.listeners, l)
 		d.Addrs = append(d.Addrs, l.Addr().Network()+"://"+l.Addr().String())
 	}
-	return d.listenNetwork()
+	if err := d.listenNetwork(); err != nil {
+		return err
+	}
+	return d.listenCluster()
 }
 
 // Serve serves all listeners and runs maintenance loops until ctx is cancelled, then shuts
@@ -250,6 +270,7 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	loopCtx, stopLoops := context.WithCancel(ctx)
 	defer stopLoops()
 	d.serveNetwork(loopCtx, h, track)
+	d.serveCluster(loopCtx, h, track)
 	for _, a := range d.PreviewAddrs {
 		d.Log.Info("listening", "addr", "tcp://"+a, "role", "preview")
 	}
@@ -270,6 +291,9 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	for _, s := range servers {
 		_ = s.Shutdown(shutCtx)
 	}
+	if d.grpc != nil {
+		d.grpc.Stop()
+	}
 	wg.Wait()
 	d.Engine.Shutdown(20 * time.Second)
 	d.Bus.Publish("daemon.stopped", "", "", nil)
@@ -282,7 +306,7 @@ func (d *Daemon) Close() {
 	for _, l := range d.listeners {
 		l.Close()
 	}
-	for _, l := range d.previewLs {
+	for _, l := range append(append(d.previewLs, d.clusterLs...), d.workerLs...) {
 		l.Close()
 	}
 	d.close()

@@ -31,6 +31,7 @@ tags:
   - name: files
   - name: snapshots
   - name: networking
+  - name: nodes
 
 paths:
   /v1/health:
@@ -493,6 +494,51 @@ paths:
       responses:
         "101": { description: "Switching Protocols" }
 
+  /v1/nodes:
+    get:
+      tags: [nodes]
+      summary: Cluster nodes (the local node included) with live capacity
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/NodeList" } } } }
+  /v1/nodes/join-tokens:
+    post:
+      tags: [nodes]
+      summary: One-time join token for `tupac node join` (embeds controller endpoints and the cluster CA fingerprint)
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/CreateJoinTokenRequest" } } } }
+      responses:
+        "201": { description: "Created", content: { application/json: { schema: { $ref: "#/components/schemas/JoinToken" } } } }
+        "501": { $ref: "#/components/responses/Problem" }
+  /v1/nodes/{nodeId}:
+    parameters: [{ name: nodeId, in: path, required: true, schema: { type: string }, description: "Node ID or name" }]
+    get:
+      tags: [nodes]
+      summary: Get a node
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Node" } } } }
+    delete:
+      tags: [nodes]
+      summary: Remove a drained node without sandboxes (`?force=true` skips the checks)
+      parameters: [{ name: force, in: query, schema: { type: boolean } }]
+      responses:
+        "200": { description: "Removed" }
+        "204": { description: "Removed" }
+        "409": { $ref: "#/components/responses/Problem" }
+  /v1/nodes/{nodeId}/drain:
+    parameters: [{ name: nodeId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [nodes]
+      summary: Stop placing sandboxes on a node (optionally sleep its sandboxes)
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/DrainRequest" } } } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Node" } } } }
+  /v1/nodes/{nodeId}/uncordon:
+    parameters: [{ name: nodeId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [nodes]
+      summary: Make a drained node schedulable again
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Node" } } } }
+
 components:
   securitySchemes:
     bearer:
@@ -518,7 +564,8 @@ components:
     Duration: { type: string, examples: ["15m", "4h"], description: "Go duration string (numbers are seconds)" }
     State:
       type: string
-      enum: [queued, provisioning, starting, running, stopping, stopped, sleeping, snapshotting, restoring, error, destroying, destroyed]
+      enum: [queued, provisioning, starting, running, stopping, stopped, sleeping, snapshotting, restoring, error, destroying, destroyed, unknown]
+      description: "unknown: the sandbox's node is down (last reported state in stateReason)"
     Resources:
       type: object
       properties: { cpu: { type: integer }, memoryMiB: { type: integer }, diskGiB: { type: integer } }
@@ -566,6 +613,36 @@ components:
         process: { type: string }
         reachable: { type: boolean, description: "Bound to a non-loopback address (previews can reach it)" }
         preview: { type: string, format: uri }
+    Node:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        state: { type: string, enum: [ready, draining, down, controller] }
+        local: { type: boolean }
+        apiUrl: { type: string }
+        version: { type: string }
+        cordoned: { type: boolean }
+        frozen: { type: boolean }
+        joinedAt: { type: string, format: date-time }
+        lastSeen: { type: string, format: date-time }
+        capacity: { type: object, description: "Same shape as GET /v1/capacity" }
+        sandboxes: { type: integer }
+    NodeList:
+      type: object
+      properties: { items: { type: array, items: { $ref: "#/components/schemas/Node" } } }
+    CreateJoinTokenRequest:
+      type: object
+      properties: { ttl: { $ref: "#/components/schemas/Duration" } }
+    JoinToken:
+      type: object
+      properties:
+        token: { type: string, description: "tpj1.… (single use)" }
+        expiresAt: { type: string, format: date-time }
+        command: { type: string }
+    DrainRequest:
+      type: object
+      properties: { sleep: { type: boolean } }
     PortList:
       type: object
       properties: { items: { type: array, items: { $ref: "#/components/schemas/ListeningPort" } } }
@@ -586,6 +663,7 @@ components:
         onCapacity: { type: string, enum: [reject, queue] }
         queueTimeout: { $ref: "#/components/schemas/Duration" }
         priority: { type: integer }
+        node: { type: string, description: "Pin to a cluster node (ID or name)" }
     CreateSandboxRequest:
       type: object
       properties:
@@ -622,6 +700,7 @@ components:
         scheduling: { $ref: "#/components/schemas/Scheduling" }
         labels: { type: object, additionalProperties: { type: string } }
         guestIP: { type: string }
+        nodeId: { type: string }
         queuePosition: { type: integer }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }

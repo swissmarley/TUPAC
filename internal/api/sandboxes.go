@@ -15,6 +15,7 @@ import (
 
 	agentv1 "github.com/swissmarley/tupac/api/gen/agent/v1"
 	"github.com/swissmarley/tupac/internal/auth"
+	"github.com/swissmarley/tupac/internal/engine"
 	"github.com/swissmarley/tupac/internal/sandbox"
 	"github.com/swissmarley/tupac/pkg/types"
 )
@@ -114,6 +115,10 @@ func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request, p *auth.P
 	if err != nil {
 		return err
 	}
+	req.Labels = spec.Labels
+	if handled, err := s.forwardCreate(w, r, p, req); handled || err != nil {
+		return err
+	}
 	sb, done, err := s.Engine.CreateAsync(r.Context(), spec)
 	if err != nil {
 		return err
@@ -140,6 +145,9 @@ func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request, p *auth.P
 
 func (s *Server) withQueue(sb *sandbox.Sandbox) types.Sandbox {
 	out := toSandbox(sb)
+	if s.NodeID != "" && out.NodeID == engine.NodeID {
+		out.NodeID = s.NodeID // this daemon is a cluster worker: report its cluster identity
+	}
 	if sb.State == sandbox.Queued {
 		pos := 0
 		all, _ := s.Engine.List(false)
@@ -172,28 +180,42 @@ func (s *Server) listSandboxes(w http.ResponseWriter, r *http.Request, p *auth.P
 	}
 	var items []types.Sandbox
 	for _, sb := range all {
-		if !p.CanAccess(sb.Spec.Labels) {
+		if p.CanAccess(sb.Spec.Labels) {
+			items = append(items, s.withQueue(sb))
+		}
+	}
+	if s.Cluster != nil && r.Header.Get(viaHeader) == "" {
+		for _, sb := range s.Cluster.RemoteSandboxes() {
+			if p.CanAccess(sb.Labels) && (q.Get("all") == "true" || sb.State != string(sandbox.Destroyed)) {
+				items = append(items, sb)
+			}
+		}
+	}
+	filtered := items[:0]
+	for _, sb := range items {
+		if st := q.Get("state"); st != "" && sb.State != st {
 			continue
 		}
-		if st := q.Get("state"); st != "" && string(sb.State) != st {
+		if os := q.Get("os"); os != "" && sb.OS != os {
 			continue
 		}
-		if os := q.Get("os"); os != "" && string(sb.Spec.OS) != os {
+		if n := q.Get("name"); n != "" && sb.Name != n {
 			continue
 		}
-		if n := q.Get("name"); n != "" && sb.Spec.Name != n {
+		if node := q.Get("node"); node != "" && sb.NodeID != node {
 			continue
 		}
 		match := true
 		for k, v := range labels {
-			if sb.Spec.Labels[k] != v {
+			if sb.Labels[k] != v {
 				match = false
 			}
 		}
 		if match {
-			items = append(items, s.withQueue(sb))
+			filtered = append(filtered, sb)
 		}
 	}
+	items = filtered
 	limit := 100
 	if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 && l <= 1000 {
 		limit = l
@@ -292,7 +314,7 @@ func (s *Server) patchSandbox(w http.ResponseWriter, r *http.Request, p *auth.Pr
 			return err
 		}
 	}
-	return writeJSON(w, http.StatusOK, toSandbox(sb))
+	return writeJSON(w, http.StatusOK, s.withQueue(sb))
 }
 
 func (s *Server) deleteSandbox(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {
@@ -363,7 +385,7 @@ func (s *Server) finishAction(w http.ResponseWriter, r *http.Request, id string,
 		if err != nil {
 			return err
 		}
-		return writeJSON(w, http.StatusAccepted, toSandbox(sb))
+		return writeJSON(w, http.StatusAccepted, s.withQueue(sb))
 	}
 	select {
 	case err := <-done:
@@ -378,7 +400,7 @@ func (s *Server) finishAction(w http.ResponseWriter, r *http.Request, id string,
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, toSandbox(sb))
+	return writeJSON(w, http.StatusOK, s.withQueue(sb))
 }
 
 func (s *Server) sandboxLogs(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {

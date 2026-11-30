@@ -65,4 +65,7 @@ func (s *Server) registerRoutes() {
 
 	// Networking, previews, remote access
 	s.registerNetworkRoutes()
+
+	// Cluster
+	s.registerClusterRoutes()
 }

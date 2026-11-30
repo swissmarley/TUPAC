@@ -53,6 +53,10 @@ type Server struct {
 	Previews PreviewLinker
 	// CACert returns the internal CA certificate (nil unless preview.mode = internal-ca).
 	CACert func() []byte
+	// NodeID is this node's cluster identity when it is a worker ("" otherwise).
+	NodeID string
+	// Cluster routes requests for sandboxes on other nodes (nil: single node or worker).
+	Cluster ClusterRouter
 	// WhoIs maps tailnet callers without an API key to scopes (cfg tailscale.identities).
 	WhoIs func(ctx context.Context, remoteAddr string) (*tailscale.Identity, error)
 
@@ -102,6 +106,9 @@ func (s *Server) handle(method, path, scope string, h handlerFunc) {
 				s.problem(w, r, &sandbox.Problem{Type: "rate-limit/exceeded", Title: "Rate limit exceeded", Status: 429, Detail: "slow down"})
 				return
 			}
+		}
+		if p != nil && s.routeRemote(w, r, p, path) {
+			return
 		}
 		if err := h(w, r, p); err != nil {
 			s.problem(w, r, err)
@@ -235,7 +242,9 @@ func (s *Server) withRecovery(next http.Handler) http.Handler {
 // anonymous and only reach unauthenticated routes.
 func (s *Server) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h := r.Header.Get("Authorization"); h != "" {
+		if auth.FromContext(r.Context()) != nil {
+			// Already authenticated by the transport (cluster mTLS: the controller).
+		} else if h := r.Header.Get("Authorization"); h != "" {
 			tok, ok := strings.CutPrefix(h, "Bearer ")
 			if !ok || s.Auth == nil {
 				s.problem(w, r, &sandbox.Problem{Type: "auth/unauthenticated", Title: "Invalid Authorization header", Status: 401})
