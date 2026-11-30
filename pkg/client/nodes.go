@@ -44,3 +44,9 @@ func (c *Client) RemoveNode(ctx context.Context, id string, force bool) error {
 	}
 	return c.do(ctx, "DELETE", "/v1/nodes/"+esc(id), nil, nil, opts...)
 }
+
+// UISession creates a one-time dashboard login; open BaseURL()+Path in a browser.
+func (c *Client) UISession(ctx context.Context) (types.UISession, error) {
+	var out types.UISession
+	return out, c.do(ctx, "POST", "/v1/ui/sessions", nil, &out)
+}

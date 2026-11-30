@@ -537,3 +537,24 @@ type DrainRequest struct {
 	// Sleep also puts the node's running sandboxes to sleep.
 	Sleep bool `json:"sleep,omitempty"`
 }
+
+// UISession is a one-time dashboard login (POST /v1/ui/sessions). Open
+// <API base URL> + Path in a browser within two minutes.
+type UISession struct {
+	Token     string    `json:"token"`
+	Path      string    `json:"path"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// UILoginRequest exchanges a one-time token or an API key for a dashboard session cookie.
+type UILoginRequest struct {
+	Token  string `json:"token,omitempty"`
+	APIKey string `json:"apiKey,omitempty"`
+}
+
+// Whoami describes the caller of the dashboard.
+type Whoami struct {
+	Name     string            `json:"name"`
+	Scopes   []string          `json:"scopes"`
+	Selector map[string]string `json:"selector,omitempty"`
+}

@@ -127,6 +127,9 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*Daemon, error) {
 	d.Cfg = cfg
 	d.API = api.New(d.Engine, d.Auth, d.Bus, d.Store, cfg, log)
 	d.wireAPI(d.API)
+	if d.API.Sessions, err = auth.NewSessions(d.Auth, filepath.Join(l.State(), "ui.key")); err != nil {
+		return nil, err
+	}
 	if err := d.setupCluster(); err != nil {
 		return nil, fmt.Errorf("cluster: %w", err)
 	}

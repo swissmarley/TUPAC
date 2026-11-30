@@ -68,4 +68,7 @@ func (s *Server) registerRoutes() {
 
 	// Cluster
 	s.registerClusterRoutes()
+
+	// Dashboard
+	s.registerUIRoutes()
 }

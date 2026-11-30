@@ -65,7 +65,7 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 
 // TestEveryRouteRequiresAuthExceptPublic guards against accidentally public endpoints.
 func TestEveryRouteRequiresAuthExceptPublic(t *testing.T) {
-	public := map[string]bool{"GET /v1/health": true, "GET /v1/openapi.yaml": true, "GET /v1/ca.crt": true}
+	public := map[string]bool{"GET /v1/health": true, "GET /v1/openapi.yaml": true, "GET /v1/ca.crt": true, "POST /v1/ui/login": true, "POST /v1/ui/logout": true}
 	s := New(nil, nil, nil, nil, config.DefaultUser(), logging.Discard())
 	for _, r := range s.Routes() {
 		key := r.Method + " " + r.Path

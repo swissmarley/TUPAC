@@ -306,3 +306,10 @@ func (s *SQLiteStore) DeletePreviews(sandboxID, id string) error {
 	}
 	return err
 }
+
+// LastEventSeq returns the newest event sequence number (0 if none).
+func (s *SQLiteStore) LastEventSeq() (int64, error) {
+	var n sql.NullInt64
+	err := s.DB.QueryRow(`SELECT MAX(seq) FROM events`).Scan(&n)
+	return n.Int64, err
+}

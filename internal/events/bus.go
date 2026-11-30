@@ -153,3 +153,14 @@ func (b *Bus) WaitFor(ctx context.Context, poll time.Duration, check func() (boo
 		}
 	}
 }
+
+// LastSeq returns the newest event sequence number.
+func (b *Bus) LastSeq() int64 {
+	if ls, ok := b.Store.(interface{ LastEventSeq() (int64, error) }); ok && b.Store != nil {
+		n, _ := ls.LastEventSeq()
+		return n
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.memSeq
+}

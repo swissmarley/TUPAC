@@ -53,6 +53,8 @@ type Server struct {
 	Previews PreviewLinker
 	// CACert returns the internal CA certificate (nil unless preview.mode = internal-ca).
 	CACert func() []byte
+	// Sessions issues dashboard sessions (nil: dashboard login disabled).
+	Sessions *auth.Sessions
 	// NodeID is this node's cluster identity when it is a worker ("" otherwise).
 	NodeID string
 	// Cluster routes requests for sandboxes on other nodes (nil: single node or worker).
@@ -255,6 +257,8 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 				s.problem(w, r, &sandbox.Problem{Type: "auth/unauthenticated", Title: "Invalid API key", Status: 401})
 				return
 			}
+			r = r.WithContext(auth.WithPrincipal(r.Context(), p))
+		} else if p := s.uiPrincipal(r); p != nil {
 			r = r.WithContext(auth.WithPrincipal(r.Context(), p))
 		} else if uid, ok := r.Context().Value(ctxPeer{}).(int); ok && (uid == 0 || uid == os.Geteuid()) {
 			r = r.WithContext(auth.WithPrincipal(r.Context(), auth.LocalPrincipal(uid)))

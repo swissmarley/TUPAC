@@ -38,7 +38,17 @@ func printSandboxes(w io.Writer, list []types.Sandbox) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tOS\tSTATE\tCPU\tMEM\tDISK\tNET\tIMAGE\tAGE")
+	multi := false
+	for _, sb := range list {
+		if sb.NodeID != "" && sb.NodeID != list[0].NodeID {
+			multi = true
+		}
+	}
+	if multi {
+		fmt.Fprintln(tw, "ID\tNAME\tOS\tSTATE\tCPU\tMEM\tDISK\tNET\tNODE\tIMAGE\tAGE")
+	} else {
+		fmt.Fprintln(tw, "ID\tNAME\tOS\tSTATE\tCPU\tMEM\tDISK\tNET\tIMAGE\tAGE")
+	}
 	for _, sb := range list {
 		state := sb.State
 		if sb.QueuePosition > 0 {
@@ -50,8 +60,12 @@ func printSandboxes(w io.Writer, list []types.Sandbox) {
 			}
 			state += " (" + r + ")"
 		}
+		net := sb.Network.Profile
+		if multi {
+			net += "\t" + sb.NodeID
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%dG\t%s\t%s\t%s\n", sb.ID, sb.Name, sb.OS, state, sb.Resources.CPU,
-			config.ByteSize(sb.Resources.MemoryMiB<<20).Human(), sb.Resources.DiskGiB, sb.Network.Profile, sb.Image, age(sb.CreatedAt))
+			config.ByteSize(sb.Resources.MemoryMiB<<20).Human(), sb.Resources.DiskGiB, net, sb.Image, age(sb.CreatedAt))
 	}
 	tw.Flush()
 }
@@ -203,6 +217,7 @@ func (a *App) sbCreateCmd() *cobra.Command {
 	f.StringArrayVar(&deny, "deny", nil, "egress denylist entry (repeatable, wins over --allow)")
 	f.BoolVar(&logConns, "log-connections", false, "emit a net.flow event for every outbound flow")
 	f.StringArrayVar(&previews, "preview", nil, "create a preview for PORT[:private|tailnet|public] (repeatable)")
+	f.StringVar(&req.Scheduling.Node, "node", "", "cluster: run on this node (ID or name)")
 	f.BoolVar(&noWake, "no-wake", false, "do not wake the sandbox when preview traffic arrives while it sleeps")
 	f.StringArrayVarP(&envs, "env", "e", nil, "environment variable KEY=VALUE (repeatable)")
 	f.StringArrayVarP(&labels, "label", "l", nil, "label KEY=VALUE (repeatable)")

@@ -62,7 +62,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(
 		app.versionCmd(), app.doctorCmd(), app.initCmd(), app.guestCmd(), app.upCmd(), app.downCmd(), app.serviceCmd(),
 		app.statusCmd(), app.imageCmd(), app.sandboxCmd(), app.snapshotCmd(), app.processCmd(), app.keyCmd(),
-		app.eventsCmd(), app.panicCmd(), app.caCmd(),
+		app.eventsCmd(), app.panicCmd(), app.caCmd(), app.nodeCmd(), app.dashboardCmd(),
 	)
 	return root
 }

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TUPAC</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f6df6'/%3E%3Cpath d='M8 10h16v3h-6.5v11h-3V13H8z' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand"><span class="logo" aria-hidden="true">T</span><span>TUPAC</span><small id="node-info"></small></div>
+    <div class="topbar-right">
+      <span id="conn" class="conn" title="Live updates"></span>
+      <span id="whoami" class="muted"></span>
+      <button id="panic" class="btn danger" hidden>Kill switch</button>
+      <button id="logout" class="btn ghost" hidden>Sign out</button>
+    </div>
+  </header>
+  <div id="ks-banner" class="banner" hidden></div>
+  <main id="main" hidden>
+    <section>
+      <div class="section-head"><h2>Nodes</h2><span id="cluster-summary" class="muted"></span></div>
+      <div id="nodes" class="cards"></div>
+    </section>
+    <section>
+      <div class="section-head">
+        <h2>Sandboxes</h2>
+        <div class="toolbar">
+          <input id="filter" type="search" placeholder="Filter by name, ID, image, label" aria-label="Filter sandboxes">
+          <select id="state-filter" aria-label="State">
+            <option value="">All states</option>
+            <option>running</option><option>sleeping</option><option>stopped</option>
+            <option>queued</option><option>error</option><option>unknown</option>
+          </select>
+          <button id="new-sandbox" class="btn primary">New sandbox</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table id="sandboxes">
+          <thead><tr><th>Sandbox</th><th>State</th><th>OS</th><th>Node</th><th>Resources</th><th>Network</th><th>Age</th><th class="right">Actions</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p id="empty" class="empty" hidden>No sandboxes yet. Create one with <code>tupac sandbox create</code> or “New sandbox”.</p>
+      </div>
+    </section>
+    <section>
+      <div class="section-head"><h2>Activity</h2><button id="clear-events" class="btn ghost small">Clear</button></div>
+      <ol id="events" class="events"></ol>
+    </section>
+  </main>
+
+  <div id="login" class="login" hidden>
+    <form id="login-form" class="card">
+      <h1>Sign in to TUPAC</h1>
+      <p class="muted">Run <code>tupac dashboard</code> on a machine with access to open a signed-in window, or paste an API key.</p>
+      <label>API key<input id="apikey" type="password" autocomplete="off" placeholder="tpc_…" required></label>
+      <p id="login-error" class="error" hidden></p>
+      <button class="btn primary" type="submit">Sign in</button>
+    </form>
+  </div>
+
+  <aside id="drawer" class="drawer" hidden aria-label="Sandbox details">
+    <div class="drawer-head">
+      <div><h2 id="d-title"></h2><div id="d-sub" class="muted mono"></div></div>
+      <button id="d-close" class="btn ghost" aria-label="Close">✕</button>
+    </div>
+    <nav class="tabs" id="d-tabs">
+      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="previews">Previews</button>
+      <button data-tab="network">Network</button>
+      <button data-tab="exec">Exec</button>
+      <button data-tab="logs">Logs</button>
+    </nav>
+    <div id="d-body" class="drawer-body"></div>
+  </aside>
+
+  <dialog id="create-dialog">
+    <form id="create-form" method="dialog" class="form">
+      <h2>New sandbox</h2>
+      <label>Image<input name="image" list="images" required placeholder="ubuntu:24.04"></label>
+      <datalist id="images"></datalist>
+      <div class="row">
+        <label>Name<input name="name" placeholder="optional"></label>
+        <label>Network<select name="profile"><option value="">default</option><option>internet-only</option><option>isolated</option><option>bridge</option></select></label>
+      </div>
+      <div class="row">
+        <label>vCPU<input name="cpu" type="number" min="1" max="16" placeholder="auto"></label>
+        <label>Memory (MiB)<input name="memory" type="number" min="256" step="256" placeholder="auto"></label>
+        <label>TTL<input name="ttl" placeholder="e.g. 2h"></label>
+      </div>
+      <div class="row">
+        <label>Preview ports<input name="previews" placeholder="3000, 8080"></label>
+        <label>Node<select name="node" id="node-select"><option value="">auto</option></select></label>
+      </div>
+      <label class="check"><input name="queue" type="checkbox"> Queue if capacity is exhausted</label>
+      <p id="create-error" class="error" hidden></p>
+      <div class="actions"><button value="cancel" class="btn ghost" formnovalidate>Cancel</button><button id="create-submit" value="ok" class="btn primary">Create</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="ks-dialog">
+    <form id="ks-form" method="dialog" class="form">
+      <h2>Engage the kill switch?</h2>
+      <p>Cuts <strong>all sandbox network egress immediately</strong> and stops admissions on every node, then:</p>
+      <label class="radio"><input type="radio" name="mode" value="freeze" checked> <span><strong>Freeze</strong> — pause every VM (resumable)</span></label>
+      <label class="radio"><input type="radio" name="mode" value="stop"> <span><strong>Stop</strong> — shut every VM down gracefully</span></label>
+      <label class="radio"><input type="radio" name="mode" value="kill"> <span><strong>Kill</strong> — force-stop every VM now</span></label>
+      <div class="actions"><button value="cancel" class="btn ghost" formnovalidate>Cancel</button><button value="ok" class="btn danger">Engage</button></div>
+    </form>
+  </dialog>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

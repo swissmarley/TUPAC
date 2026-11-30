@@ -110,6 +110,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, p *auth.Principa
 		_, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.Seq, e.Type, b)
 		return err
 	}
+	if n, err := strconv.ParseInt(r.URL.Query().Get("tail"), 10, 64); err == nil && n > 0 && since == 0 {
+		since = max(0, s.Bus.LastSeq()-min(n, 1000)) // the newest n events, then live
+	}
 	if since > 0 || r.URL.Query().Get("replay") == "true" {
 		for {
 			batch, err := s.Bus.Since(since, 500)

@@ -32,6 +32,7 @@ tags:
   - name: snapshots
   - name: networking
   - name: nodes
+  - name: dashboard
 
 paths:
   /v1/health:
@@ -539,6 +540,38 @@ paths:
       responses:
         "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Node" } } } }
 
+  /v1/ui/sessions:
+    post:
+      tags: [dashboard]
+      summary: One-time dashboard login link (valid 2 minutes) for the caller
+      description: "`tupac dashboard` opens `<API base URL>` + `path`. The token travels in the URL fragment, which browsers never send to servers or proxies."
+      responses:
+        "201": { description: "Created", content: { application/json: { schema: { $ref: "#/components/schemas/UISession" } } } }
+  /v1/ui/login:
+    post:
+      tags: [dashboard]
+      summary: Exchange a one-time token or an API key for an HttpOnly session cookie
+      description: "Requires the `X-Tupac-UI: 1` header. Cookie-authenticated API calls must send it too (cross-site pages cannot), which blocks CSRF."
+      security: []
+      parameters: [{ name: X-Tupac-UI, in: header, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UILoginRequest" } } } }
+      responses:
+        "200": { description: "Signed in", content: { application/json: { schema: { $ref: "#/components/schemas/Whoami" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+  /v1/ui/logout:
+    post:
+      tags: [dashboard]
+      summary: Clear the dashboard session cookie
+      security: []
+      responses:
+        "204": { description: "Signed out" }
+  /v1/ui/whoami:
+    get:
+      tags: [dashboard]
+      summary: The authenticated caller
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Whoami" } } } }
+
 components:
   securitySchemes:
     bearer:
@@ -643,6 +676,21 @@ components:
     DrainRequest:
       type: object
       properties: { sleep: { type: boolean } }
+    UISession:
+      type: object
+      properties:
+        token: { type: string }
+        path: { type: string, examples: ["/ui/#t=…"] }
+        expiresAt: { type: string, format: date-time }
+    UILoginRequest:
+      type: object
+      properties: { token: { type: string }, apiKey: { type: string } }
+    Whoami:
+      type: object
+      properties:
+        name: { type: string }
+        scopes: { type: array, items: { type: string } }
+        selector: { type: object, additionalProperties: { type: string } }
     PortList:
       type: object
       properties: { items: { type: array, items: { $ref: "#/components/schemas/ListeningPort" } } }
