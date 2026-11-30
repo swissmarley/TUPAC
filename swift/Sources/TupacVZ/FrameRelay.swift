@@ -24,15 +24,20 @@ public final class FrameRelay {
         vmEnd = fds[1]
 
         unlink(localPath)
-        local = socket(AF_UNIX, SOCK_DGRAM, 0)
-        guard local >= 0 else { throw UnixSocket.posixError("socket") }
-        FrameRelay.tune(local)
+        let sock = socket(AF_UNIX, SOCK_DGRAM, 0)
+        guard sock >= 0 else { throw UnixSocket.posixError("socket") }
+        FrameRelay.tune(sock)
         var addr = try FrameRelay.address(localPath)
         let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(local, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard rc == 0 else { throw UnixSocket.posixError("bind \(localPath)") }
+        guard rc == 0 else {
+            close(sock)
+            throw UnixSocket.posixError("bind \(localPath)")
+        }
         chmod(localPath, 0o600)
+        // Assign stored properties only after the closures above (no `self` capture).
+        local = sock
         peer = try FrameRelay.address(netstackPath)
     }
 

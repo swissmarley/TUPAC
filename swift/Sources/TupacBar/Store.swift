@@ -128,7 +128,12 @@ final class Store: ObservableObject {
                     error = "\(sb.displayName) has no previews (tupac sandbox preview create)"
                     return
                 }
-                let url = pv.access == "public" ? URL(string: pv.url) : try await api.previewLink(sb.id, pv.id)
+                var url: URL?
+                if pv.access == "public" {
+                    url = URL(string: pv.url)
+                } else {
+                    url = try await api.previewLink(sb.id, pv.id)
+                }
                 if let url { NSWorkspace.shared.open(url) }
             } catch { self.error = error.localizedDescription }
         }

@@ -117,7 +117,7 @@ struct NodeRow: View {
                 HStack(spacing: 4) {
                     Text("Memory").font(.caption).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
                     ProgressView(value: Double(c.usedMemoryBytes), total: Double(max(c.memoryBudget, 1)))
-                        .tint(Double(c.usedMemoryBytes) > 0.9 * Double(c.memoryBudget) ? .red : .accentColor)
+                        .tint(Double(c.usedMemoryBytes) > 0.9 * Double(c.memoryBudget) ? Color.red : Color.accentColor)
                     Text("\(formatBytes(c.usedMemoryBytes)) / \(formatBytes(c.memoryBudget))").font(.caption).monospacedDigit()
                 }
             }
@@ -166,7 +166,8 @@ struct SandboxRow: View {
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
             .menuIndicator(.hidden)
             .fixedSize()
         }
