@@ -20,6 +20,7 @@ import (
 
 	agentv1 "github.com/swissmarley/tupac/api/gen/agent/v1"
 	guestmacos "github.com/swissmarley/tupac/guest/macos"
+	"github.com/swissmarley/tupac/internal/agentclient"
 	"github.com/swissmarley/tupac/internal/driver"
 	"github.com/swissmarley/tupac/internal/driver/vz"
 	"github.com/swissmarley/tupac/internal/ids"
@@ -181,10 +182,38 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 		ac.Close()
 		return image.Image{}, fmt.Errorf("seal: agent did not answer over vsock: %w", err)
 	}
-	step("agent " + info.AgentVersion + " running on " + info.OsRelease + "; shutting down")
-	_, _ = ac.API.Shutdown(ctx, &agentv1.ShutdownRequest{})
-	ac.Close()
-	if err := d.Stop(ctx, sb, false); err != nil {
+	step("agent " + info.AgentVersion + " running on " + info.OsRelease + "; shutting macOS down cleanly")
+	_ = sshRun(client, "sync", nil)
+	client.Close()
+	if err := e.sealShutdown(ctx, d, sb, ac); err != nil {
+		return image.Image{}, err
+	}
+
+	// The agent was started by hand above; prove it also starts at boot from the sealed
+	// disk before registering the image (and collect evidence over SSH if it does not).
+	step("second boot: checking that the agent starts on its own")
+	if err := d.Start(ctx, sb, img, driver.StartOptions{SkipAgent: true}); err != nil {
+		return image.Image{}, fmt.Errorf("seal: second boot: %w", err)
+	}
+	ac2, err := d.Agent(sb)
+	if err != nil {
+		return image.Image{}, err
+	}
+	bootTimeout := e.Cfg.Compute.MacOS.BootTimeout.D()
+	if bootTimeout <= 0 {
+		bootTimeout = 10 * time.Minute
+	}
+	actx2, cancel2 := context.WithTimeout(ctx, bootTimeout)
+	_, err = ac2.WaitReady(actx2)
+	cancel2()
+	if err != nil {
+		ac2.Close()
+		diag := sealDiagnostics(ctx, dial, opt)
+		_ = d.Stop(ctx, sb, true)
+		return image.Image{}, fmt.Errorf("seal: the agent did not start at boot within %v (compute.macos.boot_timeout): %w%s", bootTimeout, err, diag)
+	}
+	step("agent started at boot; shutting down")
+	if err := e.sealShutdown(ctx, d, sb, ac2); err != nil {
 		return image.Image{}, err
 	}
 
@@ -324,6 +353,55 @@ func dialSSH(ctx context.Context, dial func(context.Context) (net.Conn, error), 
 		}
 	}
 	return nil, fmt.Errorf("seal: ssh %s@%s did not answer within %v: %w", user, target, timeout, lastErr)
+}
+
+// sealShutdown powers the guest off through the agent and waits for macOS to finish (it
+// flushes the disk on the way down) before the VM is stopped: killing it early can leave
+// the freshly installed agent out of the sealed image.
+func (e *Engine) sealShutdown(ctx context.Context, d driver.Driver, sb *sandbox.Sandbox, ac *agentclient.Client) error {
+	_, _ = ac.API.Shutdown(ctx, &agentv1.ShutdownRequest{})
+	ac.Close()
+	deadline := time.Now().Add(5 * time.Minute)
+	for time.Now().Before(deadline) {
+		if alive, err := d.Alive(ctx, sb); err == nil && !alive {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return d.Stop(ctx, sb, false) // no-op once the VM has exited
+}
+
+// sealDiagnostics logs in over SSH and reports why the agent did not start at boot.
+func sealDiagnostics(ctx context.Context, dial func(context.Context) (net.Conn, error), opt SealOptions) string {
+	c, err := dialSSH(ctx, dial, "guest", opt.SSHUser, opt.SSHPassword, 2*time.Minute)
+	if err != nil {
+		return "\n(could not log in over SSH to collect diagnostics: " + err.Error() + ")"
+	}
+	defer c.Close()
+	cmd := "ls -l " + guestmacos.AgentInstallPath + " " + guestmacos.LaunchDaemonPath + " 2>&1; " +
+		"sudo -S -p '' sh -c 'launchctl print system/dev.tupac.agent 2>&1 | head -40; echo ---; tail -40 /var/log/tupac-agent.log 2>&1'"
+	out, err := sshOutput(c, cmd, strings.NewReader(opt.SSHPassword+"\n"))
+	if err != nil && out == "" {
+		return "\n(diagnostics over SSH failed: " + err.Error() + ")"
+	}
+	return "\n--- guest diagnostics ---\n" + out
+}
+
+func sshOutput(c *ssh.Client, cmd string, stdin io.Reader) (string, error) {
+	s, err := c.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer s.Close()
+	s.Stdin = stdin
+	out := &lockedBuffer{}
+	s.Stdout, s.Stderr = out, out
+	err = s.Run(cmd)
+	return out.String(), err
 }
 
 func sshRun(c *ssh.Client, cmd string, stdin io.Reader) error {

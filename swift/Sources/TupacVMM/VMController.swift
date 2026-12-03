@@ -12,6 +12,9 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
     /// Live vsock connections must be retained until both pump directions finish.
     private var connections: [ObjectIdentifier: VZVirtioSocketConnection] = [:]
     private let connLock = NSLock()
+    /// Rate-limited logging of vsock connection failures (agent not listening yet).
+    private var vsockFailures = 0
+    private var lastVsockLog = Date.distantPast
     /// Netstack frame relays (file-handle NICs), alive for the VM's lifetime.
     private var relays: [FrameRelay] = []
 
@@ -238,8 +241,9 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
                 }
                 dev.connect(toPort: port) { result in
                     switch result {
-                    case .failure:
+                    case .failure(let error):
                         // The agent is not listening yet (still booting): the client retries.
+                        self.noteVsockFailure(error)
                         close(client)
                     case .success(let conn):
                         self.retain(conn)
@@ -261,6 +265,15 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
                 }
             }
         }
+    }
+
+    private func noteVsockFailure(_ error: Error) {
+        vsockFailures += 1
+        let now = Date()
+        guard now.timeIntervalSince(lastVsockLog) >= 30 else { return }
+        lastVsockLog = now
+        logJSON("info", "agent not reachable over vsock yet (guest booting, or agent not running)",
+                ["port": Int(spec.vsock.agentPort), "attempts": vsockFailures, "err": "\(error)"])
     }
 
     private func retain(_ c: VZVirtioSocketConnection) {

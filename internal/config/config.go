@@ -80,6 +80,9 @@ type MacOS struct {
 	DefaultCPU    int      `toml:"default_cpu"`
 	DefaultMemory ByteSize `toml:"default_memory"`
 	DefaultDisk   ByteSize `toml:"default_disk"`
+	// BootTimeout bounds a macOS boot until the agent answers (first boots of a clone, and
+	// external hard disks, are slow).
+	BootTimeout Duration `toml:"boot_timeout"`
 }
 
 // Linux configures Linux microVMs.
@@ -217,7 +220,7 @@ func Default() Config {
 		},
 		Images: Images{MaxCacheSize: 80 * GiB},
 		Compute: Compute{
-			MacOS: MacOS{MaxSlots: 2, DefaultCPU: 4, DefaultMemory: 4 * GiB, DefaultDisk: 80 * GiB},
+			MacOS: MacOS{MaxSlots: 2, DefaultCPU: 4, DefaultMemory: 4 * GiB, DefaultDisk: 80 * GiB, BootTimeout: Duration(10 * 60 * 1e9)},
 			Linux: Linux{
 				DefaultCPU: 1, DefaultMemory: 1 * GiB, DefaultDisk: 10 * GiB,
 				BootTimeout: Duration(30 * 1e9),
@@ -375,6 +378,9 @@ func (c *Config) Validate() error {
 	}
 	if (c.Preview.CertFile == "") != (c.Preview.KeyFile == "") {
 		errs = append(errs, errors.New("preview.cert_file and preview.key_file must be set together"))
+	}
+	if c.Compute.MacOS.BootTimeout <= 0 {
+		c.Compute.MacOS.BootTimeout = Duration(10 * 60 * 1e9)
 	}
 	if c.Cluster.Heartbeat <= 0 {
 		c.Cluster.Heartbeat = Duration(5 * 1e9)

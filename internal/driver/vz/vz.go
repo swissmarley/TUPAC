@@ -49,7 +49,10 @@ type Driver struct {
 func New(cfg config.Config, guestOS sandbox.OS, sm *storage.Manager, imgs *image.Store, log *slog.Logger) *Driver {
 	timeout := cfg.Compute.Linux.BootTimeout.D()
 	if guestOS == sandbox.MacOS {
-		timeout = 3 * time.Minute
+		timeout = cfg.Compute.MacOS.BootTimeout.D()
+		if timeout <= 0 {
+			timeout = 10 * time.Minute
+		}
 	}
 	return &Driver{
 		GuestOS: guestOS, VMMPath: ResolveVMMPath(cfg.VMM.Path), RuntimeDir: cfg.Server.RuntimeDir,
