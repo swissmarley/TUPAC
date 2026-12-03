@@ -178,7 +178,11 @@ func (d *Daemon) listenNetwork() error {
 		}
 		pc, err := net.ListenPacket("udp", spec)
 		if err != nil {
-			return fmt.Errorf("preview DNS listener: %w", err)
+			// Not fatal: previews still work by IP/hosts entries, only local name resolution
+			// of *.<base_domain> is missing. (5353, an old default, is mDNS on macOS.)
+			d.Log.Error("preview DNS listener unavailable: set [preview] dns_listen to a free port (e.g. \"127.0.0.1:53535\") and re-run `sudo tupac init --system --force` to update /etc/resolver",
+				"addr", spec, "err", err)
+			continue
 		}
 		d.dnsConns = append(d.dnsConns, pc)
 		d.DNSAddrs = append(d.DNSAddrs, pc.LocalAddr().String())

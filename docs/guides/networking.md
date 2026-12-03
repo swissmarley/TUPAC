@@ -81,11 +81,11 @@ true; `--no-wake` to disable).
 | `acme` | `*.<your domain>` | Let's Encrypt wildcard via DNS-01 (Cloudflare token in `CLOUDFLARE_API_TOKEN`) | public A/AAAA wildcard → TUPAC's 100.x / fd7a: address |
 | `tailnet-path` | `https://<node>.ts.net/preview/<id>/<port>/` | Tailscale (enable HTTPS in the admin console) | none (apps that assume `/` may break) |
 
-DNS for `internal-ca`: tupacd answers `*.tupac.internal` on `127.0.0.1:5353` and on its tailnet
+DNS for `internal-ca`: tupacd answers `*.tupac.internal` on `127.0.0.1:53535` and on its tailnet
 address port 53.
 
 - On the Mac: `sudo tupac init --system` writes `/etc/resolver/tupac.internal`
-  (`nameserver 127.0.0.1`, `port 5353`).
+  (`nameserver 127.0.0.1`, `port 53535`).
 - On other devices: Tailscale admin console → DNS → *Add nameserver → Custom* → TUPAC's 100.x
   address, *Restrict to domain* `tupac.internal` (split DNS).
 

@@ -121,3 +121,11 @@ func TestClusterDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviewDNSAvoidsMDNSPort(t *testing.T) {
+	for _, l := range Default().Preview.DNSListen {
+		if strings.HasSuffix(l, ":5353") {
+			t.Fatalf("%s collides with mDNSResponder on macOS", l)
+		}
+	}
+}

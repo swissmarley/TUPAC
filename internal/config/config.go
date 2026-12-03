@@ -229,7 +229,7 @@ func Default() Config {
 		Preview: Preview{
 			Mode: "internal-ca", BaseDomain: "tupac.internal",
 			Listen:     []string{"127.0.0.1:8443", "tailscale:443"},
-			DNSListen:  []string{"127.0.0.1:5353", "tailscale:53"},
+			DNSListen:  []string{"127.0.0.1:53535", "tailscale:53"}, // not 5353: mDNS on macOS
 			SessionTTL: Duration(12 * 60 * 60 * 1e9),
 			ACME:       ACME{Provider: "cloudflare", TokenEnv: "CLOUDFLARE_API_TOKEN"},
 		},
