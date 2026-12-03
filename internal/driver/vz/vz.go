@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/swissmarley/tupac/internal/platform"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -62,11 +63,8 @@ func ResolveVMMPath(explicit string) string {
 	if explicit != "" {
 		return explicit
 	}
-	if exe, err := os.Executable(); err == nil {
-		cand := filepath.Join(filepath.Dir(exe), vmm.ProcessName)
-		if _, err := os.Stat(cand); err == nil {
-			return cand
-		}
+	if p := platform.FindSibling(vmm.ProcessName); p != "" {
+		return p
 	}
 	if p, err := exec.LookPath(vmm.ProcessName); err == nil {
 		return p

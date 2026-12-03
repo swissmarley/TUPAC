@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/swissmarley/tupac/internal/platform"
 	"log/slog"
 	"net"
 	"net/http"
@@ -145,14 +146,8 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*Daemon, error) {
 }
 
 func siblingBinary(name string) string {
-	exe, err := os.Executable()
-	if err != nil {
-		return name
-	}
-	for _, dir := range []string{filepath.Dir(exe), filepath.Join(filepath.Dir(exe), "..", "libexec", "tupac")} {
-		if p := filepath.Join(dir, name); fileExists(p) {
-			return p
-		}
+	if p := platform.FindSibling(name); p != "" {
+		return p
 	}
 	return name
 }

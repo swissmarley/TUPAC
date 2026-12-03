@@ -3,7 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"github.com/swissmarley/tupac/internal/platform"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,10 +27,8 @@ const launchdPlist = "/Library/LaunchDaemons/" + launchdLabel + ".plist"
 
 // tupacdPath finds the daemon binary next to tupac, or in PATH.
 func tupacdPath() string {
-	if exe, err := os.Executable(); err == nil {
-		if p := filepath.Join(filepath.Dir(exe), "tupacd"); fileExists(p) {
-			return p
-		}
+	if p := platform.FindSibling("tupacd"); p != "" {
+		return p
 	}
 	if p, err := exec.LookPath("tupacd"); err == nil {
 		return p
@@ -96,6 +96,9 @@ func (a *App) upCmd() *cobra.Command {
 			c.Stdout, c.Stderr = logf, logf
 			c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			if err := c.Start(); err != nil {
+				if errors.Is(err, exec.ErrNotFound) {
+					return fmt.Errorf("tupacd not found next to this tupac (%s) or in $PATH: run `make build` and use bin/tupac, or copy bin/tupacd and bin/tupac-vmm next to it", strings.Join(platform.ExecutableDirs(), ", "))
+				}
 				return fmt.Errorf("start %s: %w", bin, err)
 			}
 			go func() { _ = c.Wait() }()

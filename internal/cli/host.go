@@ -3,9 +3,9 @@ package cli
 import (
 	"bufio"
 	"fmt"
+	"github.com/swissmarley/tupac/internal/platform"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -155,13 +155,8 @@ func (a *App) guestCmd() *cobra.Command {
 // defaultAgentPath finds a prebuilt agent shipped next to the tupac binary.
 func defaultAgentPath(goos string) string {
 	name := "tupac-agent-" + goos + "-arm64"
-	if exe, err := os.Executable(); err == nil {
-		for _, dir := range []string{filepath.Dir(exe), filepath.Join(filepath.Dir(exe), "..", "libexec", "tupac")} {
-			p := filepath.Join(dir, name)
-			if _, err := os.Stat(p); err == nil {
-				return p
-			}
-		}
+	if p := platform.FindSibling(name); p != "" {
+		return p
 	}
 	return name
 }
