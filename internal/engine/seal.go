@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -327,10 +328,29 @@ func sshRun(c *ssh.Client, cmd string, stdin io.Reader) error {
 	}
 	defer s.Close()
 	s.Stdin = stdin
-	var out bytes.Buffer
-	s.Stdout, s.Stderr = &out, &out
+	// The SSH library copies stdout and stderr in two goroutines: share one buffer only
+	// through a lock.
+	out := &lockedBuffer{}
+	s.Stdout, s.Stderr = out, out
 	if err := s.Run(cmd); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
 	}
 	return nil
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
