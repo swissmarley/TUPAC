@@ -42,12 +42,26 @@ func (e *Endpoint) startDHCP() error {
 			if err != nil || req.OpCode != dhcpv4.OpcodeBootRequest {
 				continue
 			}
+			switch req.MessageType() {
+			case dhcpv4.MessageTypeDiscover:
+				e.Stats.DHCPDiscover.Add(1)
+			case dhcpv4.MessageTypeRequest:
+				e.Stats.DHCPRequest.Add(1)
+			}
 			resp := dhcpReply(req)
 			if resp == nil {
 				continue
 			}
 			dst := &net.UDPAddr{IP: net.IPv4bcast, Port: dhcpv4.ClientPort}
-			_, _ = conn.WriteTo(resp.ToBytes(), dst)
+			if _, err := conn.WriteTo(resp.ToBytes(), dst); err == nil {
+				if resp.MessageType() == dhcpv4.MessageTypeOffer {
+					e.Stats.DHCPOffer.Add(1)
+				} else {
+					e.Stats.DHCPAck.Add(1)
+				}
+			} else {
+				e.log.Warn("dhcp reply", "err", err)
+			}
 		}
 	}()
 	return nil

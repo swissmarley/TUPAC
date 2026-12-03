@@ -57,6 +57,15 @@ func (n *NetstackNetwork) SetPolicy(sb *sandbox.Sandbox) error {
 	return n.M.SetPolicy(sb.ID, pol)
 }
 
+// Diagnose summarizes a sandbox's link and DHCP activity ("" if it is not attached).
+func (n *NetstackNetwork) Diagnose(id string) string {
+	ep, err := n.M.Get(id)
+	if err != nil {
+		return ""
+	}
+	return ep.Summary()
+}
+
 // CutEgress implements Network.
 func (n *NetstackNetwork) CutEgress(on bool) { n.M.CutEgress(on) }
 

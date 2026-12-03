@@ -2,6 +2,7 @@ package netstack_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -393,5 +394,89 @@ func BenchmarkGuestEgressThroughput(b *testing.B) {
 	}
 	if n := <-done; n != int64(b.N)*int64(len(chunk)) {
 		b.Fatalf("echoed %d bytes", n)
+	}
+}
+
+func arpRequest(senderMAC net.HardwareAddr, senderIP, targetIP netip.Addr) []byte {
+	f := make([]byte, 42)
+	copy(f[0:6], []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+	copy(f[6:12], senderMAC)
+	f[12], f[13] = 0x08, 0x06
+	a := f[14:]
+	a[0], a[1] = 0, 1       // ethernet
+	a[2], a[3] = 0x08, 0x00 // IPv4
+	a[4], a[5] = 6, 4
+	a[6], a[7] = 0, 1 // request
+	copy(a[8:14], senderMAC)
+	sip, tip := senderIP.As4(), targetIP.As4()
+	copy(a[14:18], sip[:])
+	copy(a[24:28], tip[:])
+	return f
+}
+
+// TestARPOnlyForGateway reproduces macOS's duplicate-address probe after DHCP: an ARP
+// request for the guest's own address (sender 0.0.0.0) must stay unanswered, or macOS
+// declares a conflict and leaves the interface unconfigured. The gateway must answer.
+func TestARPOnlyForGateway(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "tpcarp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	m := netstack.NewManager(logging.Discard())
+	defer m.Close()
+	netSock, vmmSock := filepath.Join(dir, "net.sock"), filepath.Join(dir, "vmm.sock")
+	ep, err := m.Attach("sbx-arptest000", netSock, vmmSock, mustPolicy(t, netstack.Isolated, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: vmmSock, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guest.Close()
+	to := &net.UnixAddr{Name: netSock, Net: "unixgram"}
+	mac := net.HardwareAddr{0x7a, 0x32, 0x37, 0x74, 0x6b, 0x67}
+	zero := netip.MustParseAddr("0.0.0.0")
+
+	readARPReply := func(wait time.Duration) []byte {
+		buf := make([]byte, 2048)
+		deadline := time.Now().Add(wait)
+		for time.Now().Before(deadline) {
+			guest.SetReadDeadline(deadline)
+			n, _, err := guest.ReadFromUnix(buf)
+			if err != nil {
+				return nil
+			}
+			if n >= 42 && buf[12] == 0x08 && buf[13] == 0x06 && buf[21] == 2 {
+				return append([]byte(nil), buf[:n]...)
+			}
+		}
+		return nil
+	}
+	// Duplicate-address probe for the leased address: no reply.
+	if _, err := guest.WriteToUnix(arpRequest(mac, zero, netstack.GuestIP), to); err != nil {
+		t.Fatal(err)
+	}
+	if r := readARPReply(500 * time.Millisecond); r != nil {
+		t.Fatalf("netstack answered the guest's own-address probe: % x", r[:42])
+	}
+	// Any other foreign address: no reply either.
+	guest.WriteToUnix(arpRequest(mac, netstack.GuestIP, netip.MustParseAddr("192.168.127.77")), to)
+	if r := readARPReply(300 * time.Millisecond); r != nil {
+		t.Fatal("netstack answered ARP for an address it does not own")
+	}
+	// The gateway answers.
+	guest.WriteToUnix(arpRequest(mac, netstack.GuestIP, netstack.GatewayIP), to)
+	r := readARPReply(2 * time.Second)
+	if r == nil {
+		t.Fatal("gateway did not answer ARP")
+	}
+	gw := netstack.GatewayIP.As4()
+	if !bytes.Equal(r[28:32], gw[:]) {
+		t.Fatalf("ARP reply from % x, want gateway", r[28:32])
+	}
+	if got := ep.Stats.ARPFiltered.Load(); got != 2 {
+		t.Fatalf("ARPFiltered = %d, want 2 (%s)", got, ep.Summary())
 	}
 }
