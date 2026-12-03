@@ -138,6 +138,11 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 	step("waiting for macOS to accept SSH on " + target + " (Remote Login must be on in the base image)")
 	client, err := dialSSH(ctx, dial, target, opt.SSHUser, opt.SSHPassword, 10*time.Minute)
 	if err != nil {
+		if dg, ok := e.Network.(interface{ Diagnose(string) string }); ok && viaNetstack {
+			if s := dg.Diagnose(sb.ID); s != "" {
+				err = fmt.Errorf("%w (netstack: %s)", err, s)
+			}
+		}
 		return image.Image{}, err
 	}
 	defer client.Close()

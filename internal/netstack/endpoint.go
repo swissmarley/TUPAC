@@ -1,6 +1,7 @@
 package netstack
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -88,7 +89,37 @@ type Endpoint struct {
 
 	Stats struct {
 		FramesIn, FramesOut, Allowed, Denied atomic.Uint64
+		// ARPFiltered counts guest ARP requests for addresses other than the gateway, which
+		// the netstack must not answer (see isForeignARP).
+		ARPFiltered atomic.Uint64
+		// DHCP exchange with the guest (macOS guests configure themselves by DHCP).
+		DHCPDiscover, DHCPRequest, DHCPOffer, DHCPAck atomic.Uint64
 	}
+}
+
+// Summary describes the link and DHCP activity (for diagnostics when a guest is unreachable).
+func (e *Endpoint) Summary() string {
+	s := &e.Stats
+	return fmt.Sprintf("frames from guest %d, to guest %d; DHCP discover %d / offer %d / request %d / ack %d; ARP probes ignored %d",
+		s.FramesIn.Load(), s.FramesOut.Load(), s.DHCPDiscover.Load(), s.DHCPOffer.Load(), s.DHCPRequest.Load(), s.DHCPAck.Load(), s.ARPFiltered.Load())
+}
+
+// isForeignARP reports an ARP request for any address but the gateway. The stack runs in
+// promiscuous + spoofing mode (it terminates guest flows to arbitrary destinations), and in
+// that mode gVisor answers ARP for every address — including the guest's own address during
+// its duplicate-address probe after DHCP, which makes macOS see a conflict and leave the
+// interface unconfigured. The guest only ever needs the gateway's MAC.
+func isForeignARP(f []byte) bool {
+	const ethHdr, arpLen = 14, 28
+	if len(f) < ethHdr+arpLen || f[12] != 0x08 || f[13] != 0x06 {
+		return false
+	}
+	arp := f[ethHdr:]
+	if arp[6] != 0 || arp[7] != 1 { // operation: request
+		return false
+	}
+	gw := GatewayIP.As4()
+	return !bytes.Equal(arp[24:28], gw[:])
 }
 
 func newEndpoint(m *Manager, id, sockPath, peerPath string, pol *Policy) (*Endpoint, error) {
@@ -98,6 +129,9 @@ func newEndpoint(m *Manager, id, sockPath, peerPath string, pol *Policy) (*Endpo
 		return nil, fmt.Errorf("netstack: listen %s: %w", sockPath, err)
 	}
 	_ = os.Chmod(sockPath, 0o600)
+	// macOS defaults AF_UNIX datagram buffers to a few KB: bursts of frames would be dropped.
+	_ = conn.SetReadBuffer(4 << 20)
+	_ = conn.SetWriteBuffer(1 << 20)
 	_ = conn.SetReadBuffer(4 << 20)
 	_ = conn.SetWriteBuffer(1 << 20)
 
@@ -178,6 +212,10 @@ func (e *Endpoint) readFrames() {
 			continue
 		}
 		e.Stats.FramesIn.Add(1)
+		if isForeignARP(buf[:n]) {
+			e.Stats.ARPFiltered.Add(1)
+			continue
+		}
 		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), buf[:n]...))})
 		e.link.InjectInbound(0, pkt)
 		pkt.DecRef()
