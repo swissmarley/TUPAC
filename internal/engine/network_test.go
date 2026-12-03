@@ -191,6 +191,9 @@ func TestSealMacOSOverNetstack(t *testing.T) {
 	if strings.Contains(joined, "DHCP lease") || !strings.Contains(joined, "sandbox network") {
 		t.Fatalf("seal must use the netstack, steps: %s", joined)
 	}
+	if !strings.Contains(joined, "agent started at boot") {
+		t.Fatalf("seal must verify the agent starts at boot, steps: %s", joined)
+	}
 	// The temporary seal sandbox is gone and the slot is free again.
 	list, _ := h.e.List(false)
 	for _, sb := range list {

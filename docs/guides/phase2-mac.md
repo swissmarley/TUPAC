@@ -64,9 +64,14 @@ tupac sandbox create --image macos-15-tupac --name mac1 --network isolated
 tupac sandbox exec mac1 -- sw_vers
 ```
 
-`image seal` boots the image once over NAT, logs in via SSH (`admin`/`admin` for these base
-images, override with `--ssh-user/--ssh-password`), installs `tupac-agent` as a LaunchDaemon on
-vsock port 1024 and registers a new image. Sealed sandboxes need neither SSH nor networking.
+`image seal` boots the image once on its own sandbox network (the TUPAC netstack gives it an
+address by DHCP; with `network.mode = "nat"` it uses Apple's NAT instead), logs in via SSH
+(`admin`/`admin` for these base images, override with `--ssh-user/--ssh-password`), installs
+`tupac-agent` as a LaunchDaemon on vsock port 1024, shuts macOS down cleanly, boots the sealed
+disk a second time to prove the agent starts on its own (if not, the error includes the
+agent log and `launchctl` state collected over SSH) and registers a new image. macOS boots are
+bounded by `[compute.macos] boot_timeout` (default 10 minutes; first boots of a clone and
+external hard disks are slow). Sealed sandboxes need neither SSH nor networking.
 The macOS SLA governs how you may use those images; review it for your use case.
 
 Try the 2-slot rule:
