@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -25,17 +26,43 @@ type operation struct {
 func (o *operation) snapshot() types.Operation {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.op
+	op := o.op
+	if op.Progress != nil {
+		p := *op.Progress
+		op.Progress = &p
+	}
+	return op
+}
+
+// progress records transfer progress (image.Progress callback).
+func (o *operation) progress(done, total int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.op.Progress = &types.OperationProgress{DoneBytes: done, TotalBytes: total}
+}
+
+// runningOperation returns an operation of kind on target that is still running.
+func (s *Server) runningOperation(kind, target string) *operation {
+	var found *operation
+	s.ops.Range(func(_, v any) bool {
+		o := v.(*operation)
+		if op := o.snapshot(); op.Kind == kind && op.Target == target && op.Status == "running" {
+			found = o
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 // startOperation runs fn in the background and tracks it under /v1/operations/{id}.
-func (s *Server) startOperation(kind, target string, fn func(ctx context.Context) (any, error)) *operation {
+func (s *Server) startOperation(kind, target string, fn func(ctx context.Context, o *operation) (any, error)) *operation {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
-	o := &operation{op: types.Operation{ID: "op-" + hex.EncodeToString(b[:]), Kind: kind, Target: target, Status: "running"}}
+	o := &operation{op: types.Operation{ID: "op-" + hex.EncodeToString(b[:]), Kind: kind, Target: target, Status: "running", StartedAt: time.Now().UTC()}}
 	s.ops.Store(o.op.ID, o)
 	s.Engine.Go(func(ctx context.Context) {
-		res, err := fn(ctx)
+		res, err := fn(ctx, o)
 		o.mu.Lock()
 		if err != nil {
 			o.op.Status, o.op.Error = "failed", err.Error()
@@ -52,9 +79,9 @@ func (s *Server) startOperation(kind, target string, fn func(ctx context.Context
 }
 
 func (s *Server) getOperation(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {
-	v, ok := s.ops.Load(r.PathValue("id"))
+	v, ok := s.ops.Load(imageRef(r))
 	if !ok {
-		return sandbox.ErrNotFound("operation", r.PathValue("id"))
+		return sandbox.ErrNotFound("operation", imageRef(r))
 	}
 	return writeJSON(w, http.StatusOK, v.(*operation).snapshot())
 }
@@ -100,7 +127,7 @@ func (s *Server) listImages(w http.ResponseWriter, r *http.Request, p *auth.Prin
 }
 
 func (s *Server) getImage(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {
-	img, err := s.Engine.Images.Get(r.PathValue("id"))
+	img, err := s.Engine.Images.Get(imageRef(r))
 	if err != nil {
 		return err
 	}
@@ -115,9 +142,14 @@ func (s *Server) pullImage(w http.ResponseWriter, r *http.Request, p *auth.Princ
 	if strings.TrimSpace(req.Ref) == "" {
 		return badRequest("ref is required")
 	}
+	// A second pull of the same reference joins the one in flight instead of downloading
+	// the image (tens of GB for macOS) twice.
+	if o := s.runningOperation("image.pull", req.Ref); o != nil {
+		return s.waitOperation(w, r, o)
+	}
 	s.Bus.Publish("audit.image.pull", req.Ref, p.ID(), nil)
-	o := s.startOperation("image.pull", req.Ref, func(ctx context.Context) (any, error) {
-		img, err := s.Engine.Images.Pull(ctx, req.Ref, image.PullOptions{})
+	o := s.startOperation("image.pull", req.Ref, func(ctx context.Context, o *operation) (any, error) {
+		img, err := s.Engine.Images.Pull(ctx, req.Ref, image.PullOptions{Progress: func(done, total int64) { o.progress(done, total) }})
 		if err != nil {
 			return nil, err
 		}
@@ -127,7 +159,7 @@ func (s *Server) pullImage(w http.ResponseWriter, r *http.Request, p *auth.Princ
 }
 
 func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {
-	img, err := s.Engine.Images.Get(r.PathValue("id"))
+	img, err := s.Engine.Images.Get(imageRef(r))
 	if err != nil {
 		return err
 	}
@@ -151,7 +183,7 @@ func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request, p *auth.Pri
 }
 
 func (s *Server) sealImage(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {
-	img, err := s.Engine.Images.Get(r.PathValue("id"))
+	img, err := s.Engine.Images.Get(imageRef(r))
 	if err != nil {
 		return err
 	}
@@ -163,7 +195,7 @@ func (s *Server) sealImage(w http.ResponseWriter, r *http.Request, p *auth.Princ
 		return badRequest("as is required")
 	}
 	agentPath := s.Cfg.Guest.DarwinAgent
-	o := s.startOperation("image.seal", img.Ref, func(ctx context.Context) (any, error) {
+	o := s.startOperation("image.seal", img.Ref, func(ctx context.Context, _ *operation) (any, error) {
 		out, err := s.Engine.SealMacOS(ctx, img.Ref, req.As, engine.SealOptions{AgentBinary: agentPath, SSHUser: req.SSHUser, SSHPassword: req.SSHPassword})
 		if err != nil {
 			return nil, err
@@ -171,4 +203,14 @@ func (s *Server) sealImage(w http.ResponseWriter, r *http.Request, p *auth.Princ
 		return toImage(out), nil
 	})
 	return s.waitOperation(w, r, o)
+}
+
+// imageRef returns the {id} path parameter of an image route, unescaped: references such as
+// ghcr.io/org/name:tag travel as one %2F-encoded path segment and the mux does not decode it.
+func imageRef(r *http.Request) string {
+	v := r.PathValue("id")
+	if u, err := url.PathUnescape(v); err == nil {
+		return u
+	}
+	return v
 }
