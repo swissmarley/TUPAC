@@ -1,0 +1,205 @@
+// Command fakevmm is a test double for the Swift tupac-vmm. It speaks the same CLI and
+// JSON-RPC control protocol, writes the same exit file, and serves a real tupac-agent on the
+// vsock bridge socket (in-process, executing on the host). It lets the engine, drivers and
+// crash-recovery logic be exercised end to end on Linux CI.
+//
+// Build it as "tupac-vmm" so process identification works:
+//
+//	go build -o /tmp/x/tupac-vmm ./internal/vmm/fakevmm
+//
+// Environment:
+//
+//	TUPAC_FAKE_MACOS_LIMIT=N  exit with code 12 if N other macOS fake VMs are running
+//	TUPAC_FAKE_BOOT_DELAY=D   stay in "starting" for duration D
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/swissmarley/tupac/internal/agent"
+	"github.com/swissmarley/tupac/internal/logging"
+	"github.com/swissmarley/tupac/internal/vmm"
+)
+
+type fake struct {
+	spec  vmm.Spec
+	mu    sync.Mutex
+	state string
+	start time.Time
+}
+
+func main() {
+	if len(os.Args) < 2 || os.Args[1] != "run" {
+		fmt.Fprintln(os.Stderr, "usage: tupac-vmm run --spec <path>")
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	specPath := fs.String("spec", "", "spec path")
+	_ = fs.Parse(os.Args[2:])
+	var spec vmm.Spec
+	if err := vmm.ReadJSON(*specPath, &spec); err != nil {
+		os.Exit(vmm.ExitConfigError)
+	}
+	f := &fake{spec: spec, state: vmm.StateStarting, start: time.Now()}
+	if err := spec.Validate(); err != nil {
+		f.exit(vmm.ExitConfigError, "invalid-config", err.Error())
+	}
+	if spec.OS == "macos" {
+		if _, err := os.Stat(spec.MacOS.HardwareModel); err != nil {
+			f.exit(vmm.ExitConfigError, "invalid-config", "hardware model missing")
+		}
+		if lim := os.Getenv("TUPAC_FAKE_MACOS_LIMIT"); lim != "" {
+			var n int
+			fmt.Sscan(lim, &n)
+			if others := runningMacOS(filepath.Dir(filepath.Dir(*specPath)), spec.SandboxID); others >= n {
+				f.exit(vmm.ExitVMLimit, "vm-limit", "the number of VMs exceeds the system limit")
+			}
+		}
+		if _, err := os.Stat(spec.MacOS.MachineIdentifier); err != nil {
+			_ = os.WriteFile(spec.MacOS.MachineIdentifier, []byte("fake-machine-id"), 0o600)
+		}
+	}
+	if spec.RestoreState != "" {
+		if b, err := os.ReadFile(spec.RestoreState); err != nil || string(b) != "fake-saved-state" {
+			f.exit(vmm.ExitRestoreFailed, "restore-failed", "bad saved state")
+		}
+	}
+
+	al, err := agent.Listen("unix:" + spec.Vsock.BridgeSocket)
+	if err != nil {
+		f.exit(vmm.ExitConfigError, "bridge", err.Error())
+	}
+	as := agent.NewServer(logging.Discard())
+	// A guest power-off ends the fake VM instead of touching the host.
+	as.PowerOff = func(bool) error { f.exit(vmm.ExitClean, "guest-poweroff", ""); return nil }
+	as.SetHostname = func(string) error { return nil } // never rename the host
+	go as.Serve(al)
+
+	_ = os.Remove(spec.Control.Socket)
+	cl, err := net.Listen("unix", spec.Control.Socket)
+	if err != nil {
+		f.exit(vmm.ExitConfigError, "control", err.Error())
+	}
+	go f.serve(cl)
+
+	if g, err := f.startGuestNet(); err != nil {
+		f.exit(vmm.ExitConfigError, "network", err.Error())
+	} else if g != nil {
+		defer g.Close()
+	}
+
+	if d, err := time.ParseDuration(os.Getenv("TUPAC_FAKE_BOOT_DELAY")); err == nil {
+		time.Sleep(d)
+	}
+	f.set(vmm.StateRunning)
+
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	<-sigs
+	f.exit(vmm.ExitClean, "signal", "terminated")
+}
+
+func runningMacOS(runtimeDir, self string) int {
+	entries, _ := os.ReadDir(runtimeDir)
+	n := 0
+	for _, e := range entries {
+		if e.Name() == self {
+			continue
+		}
+		var rec vmm.Record
+		if vmm.ReadJSON(filepath.Join(runtimeDir, e.Name(), "record.json"), &rec) == nil && rec.OS == "macos" && vmm.Identify(rec) == nil {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fake) set(s string) {
+	f.mu.Lock()
+	f.state = s
+	f.mu.Unlock()
+}
+
+func (f *fake) exit(code int, reason, msg string) {
+	_ = vmm.WriteJSON(f.spec.ExitFile, vmm.ExitInfo{Code: code, Reason: reason, Message: msg, At: time.Now().UTC()})
+	_ = os.Remove(f.spec.Control.Socket)
+	os.Exit(code)
+}
+
+type req struct {
+	ID     int64           `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+}
+
+func (f *fake) serve(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go func(c net.Conn) {
+			defer c.Close()
+			sc := bufio.NewScanner(c)
+			for sc.Scan() {
+				var r req
+				if json.Unmarshal(sc.Bytes(), &r) != nil {
+					return
+				}
+				result, after := f.handle(r)
+				resp := map[string]any{"jsonrpc": "2.0", "id": r.ID}
+				if e, ok := result.(error); ok {
+					resp["error"] = map[string]any{"code": -32000, "message": e.Error()}
+				} else {
+					resp["result"] = result
+				}
+				b, _ := json.Marshal(resp)
+				c.Write(append(b, '\n'))
+				if after != nil {
+					go after()
+				}
+			}
+		}(c)
+	}
+}
+
+func (f *fake) handle(r req) (any, func()) {
+	f.mu.Lock()
+	st := f.state
+	f.mu.Unlock()
+	switch r.Method {
+	case "status":
+		return vmm.Status{State: st, PID: os.Getpid(), SandboxID: f.spec.SandboxID, UptimeSec: int64(time.Since(f.start).Seconds()), CanSave: true}, nil
+	case "pause":
+		f.set(vmm.StatePaused)
+		return map[string]any{}, nil
+	case "resume":
+		f.set(vmm.StateRunning)
+		return map[string]any{}, nil
+	case "stop", "kill":
+		return map[string]any{}, func() { time.Sleep(50 * time.Millisecond); f.exit(vmm.ExitClean, r.Method, "") }
+	case "save":
+		var p vmm.SaveParams
+		_ = json.Unmarshal(r.Params, &p)
+		if err := os.WriteFile(p.Path, []byte("fake-saved-state"), 0o600); err != nil {
+			return err, nil
+		}
+		if !p.ExitAfter {
+			return map[string]any{}, nil // keep running (live snapshot)
+		}
+		f.set(vmm.StateStopped)
+		return map[string]any{}, func() { time.Sleep(50 * time.Millisecond); f.exit(vmm.ExitSaved, "saved", "") }
+	default:
+		return fmt.Errorf("unknown method %q", r.Method), nil
+	}
+}

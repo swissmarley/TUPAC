@@ -1,0 +1,965 @@
+openapi: 3.1.0
+info:
+  title: TUPAC API
+  version: 1.0.0
+  summary: The Unified Private Apple Cloud — sandbox control plane.
+  description: |
+    REST, WebSocket and SSE API for Linux microVM and macOS VM sandboxes on Apple Silicon.
+
+    * **Auth:** `Authorization: Bearer tpc_<keyId>_<secret>`. Callers on the local Unix socket
+      running as the daemon's user (or root) are local admins without a key.
+    * **Errors:** RFC 9457 `application/problem+json` with stable `type` URIs under
+      `https://tupac.dev/problems/`. Capacity errors are `429` with `Retry-After`.
+    * **Idempotency:** POSTs marked below accept `Idempotency-Key` (24 h replay window).
+    * **Async:** lifecycle operations return `202` immediately; add `?wait=true` (or
+      `?wait=<state>`) and `?timeout=60s` to block until they finish.
+  license:
+    name: MIT
+servers:
+  - url: http://127.0.0.1:7443
+    description: Loopback listener
+  - url: http://unix
+    description: Local Unix socket (/var/tupac/run/tupacd.sock)
+security:
+  - bearer: []
+tags:
+  - name: system
+  - name: keys
+  - name: images
+  - name: sandboxes
+  - name: exec
+  - name: files
+  - name: snapshots
+  - name: networking
+  - name: nodes
+  - name: dashboard
+
+paths:
+  /v1/health:
+    get:
+      tags: [system]
+      summary: Liveness probe (no authentication)
+      security: []
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { type: object, properties: { status: { type: string } } } } } }
+  /v1/openapi.yaml:
+    get:
+      tags: [system]
+      summary: This document (no authentication)
+      security: []
+      responses:
+        "200": { description: "OpenAPI document", content: { application/yaml: {} } }
+  /v1/info:
+    get:
+      tags: [system]
+      summary: Version, features and caller identity
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Info" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+  /v1/capacity:
+    get:
+      tags: [system]
+      summary: Host capacity and macOS slot usage (scope node:read)
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Capacity" } } } }
+  /v1/events:
+    get:
+      tags: [system]
+      summary: Event stream (Server-Sent Events, scope sandbox:read)
+      parameters:
+        - { name: Last-Event-ID, in: header, schema: { type: integer } }
+        - { name: since, in: query, schema: { type: integer }, description: "Replay events after this sequence number" }
+        - { name: replay, in: query, schema: { type: boolean }, description: "Replay the whole retained log first" }
+        - { name: type, in: query, schema: { type: string }, description: "Event type prefix filter, e.g. sandbox." }
+        - { name: subject, in: query, schema: { type: string } }
+      responses:
+        "200": { description: "SSE stream of Event objects", content: { text/event-stream: { schema: { $ref: "#/components/schemas/Event" } } } }
+  /v1/metrics:
+    get:
+      tags: [system]
+      summary: Prometheus metrics (scope admin)
+      responses:
+        "200": { description: "OK", content: { text/plain: {} } }
+  /v1/admin/kill-switch:
+    get:
+      tags: [system]
+      summary: Kill switch status (scope admin)
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/KillSwitch" } } } }
+    post:
+      tags: [system]
+      summary: Engage the kill switch (freeze | stop | kill); stops all admissions
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/KillSwitchRequest" } } } }
+      responses:
+        "200": { description: "Engaged", content: { application/json: { schema: { $ref: "#/components/schemas/KillSwitch" } } } }
+    delete:
+      tags: [system]
+      summary: Re-arm (release) the kill switch
+      responses:
+        "200": { description: "Released", content: { application/json: { schema: { $ref: "#/components/schemas/KillSwitch" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /v1/keys:
+    get:
+      tags: [keys]
+      summary: List API keys (scope key:admin)
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/APIKey" } } } } }
+    post:
+      tags: [keys]
+      summary: Create an API key (token returned once). Idempotent.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateKeyRequest" } } } }
+      responses:
+        "201": { description: "Created", content: { application/json: { schema: { $ref: "#/components/schemas/APIKey" } } } }
+        "403": { $ref: "#/components/responses/Problem" }
+  /v1/keys/{id}:
+    delete:
+      tags: [keys]
+      summary: Revoke an API key
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: "Revoked" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/images:
+    get:
+      tags: [images]
+      summary: List local images (scope image:read)
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Image" } } } } }
+    post:
+      tags: [images]
+      summary: Pull a linux/arm64 OCI image or a Tart-format macOS image (async). Idempotent.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }, { $ref: "#/components/parameters/WaitBool" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PullImageRequest" } } } }
+      responses:
+        "200": { description: "Completed (with ?wait=true)", content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
+        "202": { description: "Started", content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
+  /v1/images/{id}:
+    get:
+      tags: [images]
+      summary: Get an image by ref (URL-escaped) or digest prefix
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Image" } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [images]
+      summary: Remove an image (409 while used by a sandbox)
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: "Removed" }
+        "409": { $ref: "#/components/responses/Problem" }
+  /v1/images/{id}/seal:
+    post:
+      tags: [images]
+      summary: Install tupac-agent into an imported macOS image (async, uses one macOS slot)
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/WaitBool" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SealImageRequest" } } } }
+      responses:
+        "202": { description: "Started", content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
+  /v1/operations/{id}:
+    get:
+      tags: [images]
+      summary: Status of an asynchronous image operation
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
+
+  /v1/sandboxes:
+    post:
+      tags: [sandboxes]
+      summary: Create a sandbox. Idempotent.
+      description: |
+        Admission (resources, macOS slots) happens synchronously: a full host returns `429`
+        (`capacity/macos-slots-exhausted`, `capacity/memory-exhausted`) unless
+        `scheduling.onCapacity` is `queue`, which returns `202` with state `queued`.
+        Booting continues in the background; use `?wait=running`.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }, { $ref: "#/components/parameters/Wait" }, { $ref: "#/components/parameters/Timeout" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateSandboxRequest" } } } }
+      responses:
+        "201": { description: "Admitted", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "202": { description: "Queued", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Capacity" }
+        "507": { $ref: "#/components/responses/Problem" }
+    get:
+      tags: [sandboxes]
+      summary: List sandboxes
+      parameters:
+        - { name: state, in: query, schema: { $ref: "#/components/schemas/State" } }
+        - { name: os, in: query, schema: { type: string, enum: [linux, macos] } }
+        - { name: name, in: query, schema: { type: string } }
+        - { name: label, in: query, schema: { type: string }, description: "key=value (repeatable)" }
+        - { name: all, in: query, schema: { type: boolean }, description: "Include destroyed tombstones" }
+        - { name: limit, in: query, schema: { type: integer, maximum: 1000 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/SandboxList" } } } }
+  /v1/sandboxes/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [sandboxes]
+      summary: Get a sandbox (by ID, name or ID prefix)
+      parameters: [{ $ref: "#/components/parameters/Wait" }, { $ref: "#/components/parameters/Timeout" }]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+    patch:
+      tags: [sandboxes]
+      summary: Update labels and lifecycle (TTL, auto-sleep)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PatchSandboxRequest" } } } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+    delete:
+      tags: [sandboxes]
+      summary: Destroy a sandbox and reclaim its disk
+      parameters: [{ $ref: "#/components/parameters/Wait" }, { $ref: "#/components/parameters/Timeout" }]
+      responses:
+        "200": { description: "Destroyed (with ?wait)", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "202": { description: "Destroying", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+  /v1/sandboxes/{id}/start:
+    post:
+      tags: [sandboxes]
+      summary: Start or wake a sandbox (admission is synchronous; 429 when full)
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/Wait" }, { $ref: "#/components/parameters/Timeout" }]
+      responses:
+        "200": { description: "Completed (with ?wait)", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "202": { description: "Accepted", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Capacity" }
+  /v1/sandboxes/{id}/wake:
+    post:
+      tags: [sandboxes]
+      summary: Start or wake a sandbox (admission is synchronous; 429 when full)
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/Wait" }, { $ref: "#/components/parameters/Timeout" }]
+      responses:
+        "200": { description: "Completed (with ?wait)", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "202": { description: "Accepted", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Capacity" }
+  /v1/sandboxes/{id}/stop:
+    post:
+      tags: [sandboxes]
+      summary: Stop (keeps the disk, releases CPU/RAM and the macOS slot)
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/Wait" }, { $ref: "#/components/parameters/Timeout" }, { name: force, in: query, schema: { type: boolean } }]
+      responses:
+        "200": { description: "Completed (with ?wait)", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "202": { description: "Accepted", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+  /v1/sandboxes/{id}/sleep:
+    post:
+      tags: [sandboxes]
+      summary: Save memory to disk and exit the VM (resume with start/wake)
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/Wait" }, { $ref: "#/components/parameters/Timeout" }]
+      responses:
+        "200": { description: "Completed (with ?wait)", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "202": { description: "Accepted", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+  /v1/sandboxes/{id}/logs:
+    get:
+      tags: [sandboxes]
+      summary: Guest console (or ?source=vmm) log; ?follow=true streams
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+        - { name: source, in: query, schema: { type: string, enum: [console, vmm] } }
+        - { name: follow, in: query, schema: { type: boolean } }
+        - { name: tail, in: query, schema: { type: integer }, description: "Last N bytes" }
+      responses:
+        "200": { description: "Log text", content: { text/plain: {} } }
+  /v1/sandboxes/{id}/stats:
+    get:
+      tags: [sandboxes]
+      summary: Guest load, memory, disk
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Stats" } } } }
+
+  /v1/sandboxes/{id}/exec:
+    post:
+      tags: [exec]
+      summary: Run a command (JSON result, or NDJSON stream with Accept application/x-ndjson)
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+        - { name: outputLimit, in: query, schema: { type: integer }, description: "Max buffered bytes per stream (default 1 MiB)" }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ExecRequest" } } } }
+      responses:
+        "200":
+          description: Result or stream
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/ExecResult" } }
+            application/x-ndjson: { schema: { $ref: "#/components/schemas/ExecFrame" } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /v1/sandboxes/{id}/exec/ws:
+    get:
+      tags: [exec]
+      summary: Interactive exec over WebSocket
+      description: |
+        Binary messages; the first byte is the channel: 0 stdin (client→server),
+        1 stdout, 2 stderr, 3 control JSON. Client control: `{"type":"resize","rows":R,"cols":C}`,
+        `{"type":"signal","signal":N}`, `{"type":"eof"}`. Server control:
+        `{"type":"exit","exitCode":N,"signal":S,"timedOut":B}` then a normal close.
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+        - { name: cmd, in: query, schema: { type: string }, description: "argv element (repeatable)" }
+        - { name: command, in: query, schema: { type: string }, description: "Shell command (alternative to cmd)" }
+        - { name: tty, in: query, schema: { type: boolean } }
+        - { name: rows, in: query, schema: { type: integer } }
+        - { name: cols, in: query, schema: { type: integer } }
+        - { name: cwd, in: query, schema: { type: string } }
+        - { name: user, in: query, schema: { type: string } }
+        - { name: env, in: query, schema: { type: string }, description: "KEY=VALUE (repeatable)" }
+        - { name: timeout, in: query, schema: { type: string } }
+      responses:
+        "101": { description: "Switching protocols" }
+  /v1/sandboxes/{id}/processes:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post:
+      tags: [exec]
+      summary: Start a background process. Idempotent.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/StartProcessRequest" } } } }
+      responses:
+        "201": { description: "Started", content: { application/json: { schema: { $ref: "#/components/schemas/Process" } } } }
+    get:
+      tags: [exec]
+      summary: List background processes
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Process" } } } } }
+  /v1/sandboxes/{id}/processes/{pid}:
+    parameters: [{ $ref: "#/components/parameters/ID" }, { name: pid, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [exec]
+      summary: Process status
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Process" } } } }
+    delete:
+      tags: [exec]
+      summary: Signal a process group (default SIGTERM, ?signal=N)
+      parameters: [{ name: signal, in: query, schema: { type: integer } }]
+      responses:
+        "204": { description: "Signalled" }
+  /v1/sandboxes/{id}/processes/{pid}/logs:
+    get:
+      tags: [exec]
+      summary: Process output (?follow=true streams until it exits)
+      parameters: [{ $ref: "#/components/parameters/ID" }, { name: pid, in: path, required: true, schema: { type: string } }, { name: follow, in: query, schema: { type: boolean } }]
+      responses:
+        "200": { description: "Output", content: { text/plain: {} } }
+
+  /v1/sandboxes/{id}/files:
+    parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/GuestPath" }]
+    get:
+      tags: [files]
+      summary: Download a file, list a directory, or tar a directory (Accept application/x-tar)
+      parameters: [{ name: stat, in: query, schema: { type: boolean } }]
+      responses:
+        "200":
+          description: "File content, listing or archive"
+          content:
+            application/octet-stream: {}
+            application/x-tar: {}
+            application/json: { schema: { $ref: "#/components/schemas/DirListing" } }
+    post:
+      tags: [files]
+      summary: Upload a file (raw body), extract a tar (application/x-tar) or multipart files
+      parameters: [{ name: mode, in: query, schema: { type: string } }, { name: overwrite, in: query, schema: { type: boolean } }]
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: {}
+          application/x-tar: {}
+          multipart/form-data: {}
+      responses:
+        "201": { description: "Written" }
+    delete:
+      tags: [files]
+      summary: Remove a path (?recursive=true for directories)
+      parameters: [{ name: recursive, in: query, schema: { type: boolean } }]
+      responses:
+        "204": { description: "Removed" }
+  /v1/sandboxes/{id}/files/mkdir:
+    post:
+      tags: [files]
+      summary: Create a directory
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/MkdirRequest" } } } }
+      responses:
+        "204": { description: "Created" }
+  /v1/sandboxes/{id}/files/move:
+    post:
+      tags: [files]
+      summary: Move or rename a path
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/MoveRequest" } } } }
+      responses:
+        "204": { description: "Moved" }
+
+  /v1/sandboxes/{id}/snapshot:
+    post:
+      tags: [snapshots]
+      summary: Snapshot disks (APFS CoW) and optionally memory. Idempotent.
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/SnapshotRequest" } } } }
+      responses:
+        "201": { description: "Created", content: { application/json: { schema: { $ref: "#/components/schemas/Snapshot" } } } }
+  /v1/sandboxes/{id}/restore:
+    post:
+      tags: [snapshots]
+      summary: Restore a snapshot of this sandbox in place (stops it first)
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RestoreRequest" } } } }
+      responses:
+        "200": { description: "Restored", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+  /v1/snapshots:
+    get:
+      tags: [snapshots]
+      summary: List snapshots (?sandbox=<id>)
+      parameters: [{ name: sandbox, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Snapshot" } } } } }
+  /v1/snapshots/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [snapshots]
+      summary: Get a snapshot
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Snapshot" } } } }
+    delete:
+      tags: [snapshots]
+      summary: Delete a snapshot
+      responses:
+        "204": { description: "Deleted" }
+
+  /v1/ca.crt:
+    get:
+      tags: [networking]
+      summary: Internal preview CA certificate (no authentication)
+      description: Name-constrained root (preview.mode = internal-ca) that `tupac ca install` trusts. Public by design — it is a certificate, not a secret.
+      security: []
+      responses:
+        "200": { description: "PEM certificate", content: { application/x-pem-file: { schema: { type: string } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+  /v1/sandboxes/{id}/ports:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [networking]
+      summary: TCP ports listening inside the sandbox
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/PortList" } } } }
+  /v1/sandboxes/{id}/previews:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [networking]
+      summary: List previews
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/PreviewList" } } } }
+    post:
+      tags: [networking]
+      summary: Expose a guest port as an HTTPS preview URL
+      description: "Scope preview:write; access public additionally requires admin. One preview per port (409 otherwise)."
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PreviewSpec" } } } }
+      responses:
+        "201": { description: "Created", content: { application/json: { schema: { $ref: "#/components/schemas/Preview" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+  /v1/sandboxes/{id}/previews/{previewId}:
+    parameters: [{ $ref: "#/components/parameters/ID" }, { name: previewId, in: path, required: true, schema: { type: string } }]
+    delete:
+      tags: [networking]
+      summary: Delete a preview
+      responses:
+        "204": { description: "Deleted" }
+  /v1/sandboxes/{id}/previews/{previewId}/link:
+    parameters: [{ $ref: "#/components/parameters/ID" }, { name: previewId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [networking]
+      summary: One-time browser login link for a private preview (valid 5 minutes, single use)
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/PreviewLink" } } } }
+  /v1/sandboxes/{id}/port-forward/ws:
+    parameters: [{ $ref: "#/components/parameters/ID" }, { name: port, in: query, required: true, schema: { type: integer, minimum: 1, maximum: 65535 } }]
+    get:
+      tags: [networking]
+      summary: Raw TCP tunnel to a guest port over WebSocket (binary messages)
+      description: Opens no host port; the connection originates inside the sandbox's own virtual network. Wakes a sleeping sandbox.
+      responses:
+        "101": { description: "Switching Protocols" }
+  /v1/sandboxes/{id}/vnc/ws:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [networking]
+      summary: VNC (Screen Sharing, RFB) tunnel to a macOS sandbox over WebSocket (subprotocol "binary", noVNC-compatible)
+      responses:
+        "101": { description: "Switching Protocols" }
+
+  /v1/nodes:
+    get:
+      tags: [nodes]
+      summary: Cluster nodes (the local node included) with live capacity
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/NodeList" } } } }
+  /v1/nodes/join-tokens:
+    post:
+      tags: [nodes]
+      summary: One-time join token for `tupac node join` (embeds controller endpoints and the cluster CA fingerprint)
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/CreateJoinTokenRequest" } } } }
+      responses:
+        "201": { description: "Created", content: { application/json: { schema: { $ref: "#/components/schemas/JoinToken" } } } }
+        "501": { $ref: "#/components/responses/Problem" }
+  /v1/nodes/{nodeId}:
+    parameters: [{ name: nodeId, in: path, required: true, schema: { type: string }, description: "Node ID or name" }]
+    get:
+      tags: [nodes]
+      summary: Get a node
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Node" } } } }
+    delete:
+      tags: [nodes]
+      summary: Remove a drained node without sandboxes (`?force=true` skips the checks)
+      parameters: [{ name: force, in: query, schema: { type: boolean } }]
+      responses:
+        "200": { description: "Removed" }
+        "204": { description: "Removed" }
+        "409": { $ref: "#/components/responses/Problem" }
+  /v1/nodes/{nodeId}/drain:
+    parameters: [{ name: nodeId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [nodes]
+      summary: Stop placing sandboxes on a node (optionally sleep its sandboxes)
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/DrainRequest" } } } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Node" } } } }
+  /v1/nodes/{nodeId}/uncordon:
+    parameters: [{ name: nodeId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [nodes]
+      summary: Make a drained node schedulable again
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Node" } } } }
+
+  /v1/ui/sessions:
+    post:
+      tags: [dashboard]
+      summary: One-time dashboard login link (valid 2 minutes) for the caller
+      description: "`tupac dashboard` opens `<API base URL>` + `path`. The token travels in the URL fragment, which browsers never send to servers or proxies."
+      responses:
+        "201": { description: "Created", content: { application/json: { schema: { $ref: "#/components/schemas/UISession" } } } }
+  /v1/ui/login:
+    post:
+      tags: [dashboard]
+      summary: Exchange a one-time token or an API key for an HttpOnly session cookie
+      description: "Requires the `X-Tupac-UI: 1` header. Cookie-authenticated API calls must send it too (cross-site pages cannot), which blocks CSRF."
+      security: []
+      parameters: [{ name: X-Tupac-UI, in: header, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UILoginRequest" } } } }
+      responses:
+        "200": { description: "Signed in", content: { application/json: { schema: { $ref: "#/components/schemas/Whoami" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+  /v1/ui/logout:
+    post:
+      tags: [dashboard]
+      summary: Clear the dashboard session cookie
+      security: []
+      responses:
+        "204": { description: "Signed out" }
+  /v1/ui/whoami:
+    get:
+      tags: [dashboard]
+      summary: The authenticated caller
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/Whoami" } } } }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: "tpc_<keyId>_<secret>"
+  parameters:
+    ID: { name: id, in: path, required: true, schema: { type: string } }
+    GuestPath: { name: path, in: query, required: true, schema: { type: string }, description: "Absolute path in the guest" }
+    IdempotencyKey: { name: Idempotency-Key, in: header, schema: { type: string, maxLength: 255 } }
+    Wait: { name: wait, in: query, schema: { type: string }, description: "true, or a state (comma-separated) to wait for" }
+    WaitBool: { name: wait, in: query, schema: { type: boolean } }
+    Timeout: { name: timeout, in: query, schema: { type: string, default: 60s }, description: "Max wait (≤ 10m)" }
+  responses:
+    Problem:
+      description: Error (RFC 9457)
+      content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } }
+    Capacity:
+      description: Capacity exhausted; retry after Retry-After seconds or create with scheduling.onCapacity=queue
+      headers: { Retry-After: { schema: { type: integer } } }
+      content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } }
+  schemas:
+    Duration: { type: string, examples: ["15m", "4h"], description: "Go duration string (numbers are seconds)" }
+    State:
+      type: string
+      enum: [queued, provisioning, starting, running, stopping, stopped, sleeping, snapshotting, restoring, error, destroying, destroyed, unknown]
+      description: "unknown: the sandbox's node is down (last reported state in stateReason)"
+    Resources:
+      type: object
+      properties: { cpu: { type: integer }, memoryMiB: { type: integer }, diskGiB: { type: integer } }
+    Network:
+      type: object
+      properties:
+        profile: { type: string, enum: [isolated, internet-only, bridge] }
+        egress: { $ref: "#/components/schemas/Egress" }
+    Egress:
+      type: object
+      description: "Rules are CIDRs, IPs or domains (\"pypi.org\", \"*.github.com\"), optionally with :port. Deny wins; an allow list means only these."
+      properties:
+        allow: { type: array, items: { type: string } }
+        deny: { type: array, items: { type: string } }
+        logConnections: { type: boolean }
+    PreviewSpec:
+      type: object
+      required: [port]
+      properties:
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        access: { type: string, enum: [private, tailnet, public], default: private }
+    Preview:
+      type: object
+      properties:
+        id: { type: string }
+        sandboxId: { type: string }
+        port: { type: integer }
+        access: { type: string, enum: [private, tailnet, public] }
+        hostname: { type: string }
+        url: { type: string, format: uri }
+        createdAt: { type: string, format: date-time }
+    PreviewList:
+      type: object
+      properties: { items: { type: array, items: { $ref: "#/components/schemas/Preview" } } }
+    PreviewLink:
+      type: object
+      properties: { url: { type: string, format: uri }, expiresAt: { type: string, format: date-time } }
+    ListeningPort:
+      type: object
+      properties:
+        port: { type: integer }
+        address: { type: string }
+        protocol: { type: string, enum: [tcp, tcp6] }
+        pid: { type: integer }
+        process: { type: string }
+        reachable: { type: boolean, description: "Bound to a non-loopback address (previews can reach it)" }
+        preview: { type: string, format: uri }
+    Node:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        state: { type: string, enum: [ready, draining, down, controller] }
+        local: { type: boolean }
+        apiUrl: { type: string }
+        version: { type: string }
+        cordoned: { type: boolean }
+        frozen: { type: boolean }
+        joinedAt: { type: string, format: date-time }
+        lastSeen: { type: string, format: date-time }
+        capacity: { type: object, description: "Same shape as GET /v1/capacity" }
+        sandboxes: { type: integer }
+    NodeList:
+      type: object
+      properties: { items: { type: array, items: { $ref: "#/components/schemas/Node" } } }
+    CreateJoinTokenRequest:
+      type: object
+      properties: { ttl: { $ref: "#/components/schemas/Duration" } }
+    JoinToken:
+      type: object
+      properties:
+        token: { type: string, description: "tpj1.… (single use)" }
+        expiresAt: { type: string, format: date-time }
+        command: { type: string }
+    DrainRequest:
+      type: object
+      properties: { sleep: { type: boolean } }
+    UISession:
+      type: object
+      properties:
+        token: { type: string }
+        path: { type: string, examples: ["/ui/#t=…"] }
+        expiresAt: { type: string, format: date-time }
+    UILoginRequest:
+      type: object
+      properties: { token: { type: string }, apiKey: { type: string } }
+    Whoami:
+      type: object
+      properties:
+        name: { type: string }
+        scopes: { type: array, items: { type: string } }
+        selector: { type: object, additionalProperties: { type: string } }
+    PortList:
+      type: object
+      properties: { items: { type: array, items: { $ref: "#/components/schemas/ListeningPort" } } }
+    Mount:
+      type: object
+      required: [target]
+      properties: { volume: { type: string }, hostPath: { type: string }, target: { type: string }, readOnly: { type: boolean } }
+    Lifecycle:
+      type: object
+      properties:
+        ttl: { $ref: "#/components/schemas/Duration" }
+        autoSleepAfter: { $ref: "#/components/schemas/Duration" }
+        restartPolicy: { type: string, enum: [never, on-failure, always] }
+        wakeOnRequest: { type: boolean, default: true, description: "Preview traffic starts a sleeping or stopped sandbox" }
+    Scheduling:
+      type: object
+      properties:
+        onCapacity: { type: string, enum: [reject, queue] }
+        queueTimeout: { $ref: "#/components/schemas/Duration" }
+        priority: { type: integer }
+        node: { type: string, description: "Pin to a cluster node (ID or name)" }
+    CreateSandboxRequest:
+      type: object
+      properties:
+        name: { type: string }
+        image: { type: string }
+        os: { type: string, enum: [linux, macos] }
+        resources: { $ref: "#/components/schemas/Resources" }
+        network: { $ref: "#/components/schemas/Network" }
+        mounts: { type: array, items: { $ref: "#/components/schemas/Mount" } }
+        toolchains: { type: array, items: { type: string } }
+        env: { type: object, additionalProperties: { type: string } }
+        lifecycle: { $ref: "#/components/schemas/Lifecycle" }
+        scheduling: { $ref: "#/components/schemas/Scheduling" }
+        labels: { type: object, additionalProperties: { type: string } }
+        rosetta: { type: boolean }
+        source: { type: object, properties: { snapshot: { type: string } } }
+        previews: { type: array, items: { $ref: "#/components/schemas/PreviewSpec" } }
+    Sandbox:
+      type: object
+      required: [id, os, state, image]
+      properties:
+        id: { type: string, pattern: "^sbx-[0-9a-z]{10}$" }
+        name: { type: string }
+        os: { type: string }
+        state: { $ref: "#/components/schemas/State" }
+        stateReason: { type: string }
+        desiredState: { type: string }
+        image: { type: string }
+        resources: { $ref: "#/components/schemas/Resources" }
+        network: { $ref: "#/components/schemas/Network" }
+        mounts: { type: array, items: { $ref: "#/components/schemas/Mount" } }
+        envKeys: { type: array, items: { type: string }, description: "Environment variable names (values are never returned)" }
+        lifecycle: { $ref: "#/components/schemas/Lifecycle" }
+        scheduling: { $ref: "#/components/schemas/Scheduling" }
+        labels: { type: object, additionalProperties: { type: string } }
+        guestIP: { type: string }
+        nodeId: { type: string }
+        queuePosition: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        lastActivityAt: { type: string, format: date-time }
+    SandboxList:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Sandbox" } }
+        nextCursor: { type: string }
+    PatchSandboxRequest:
+      type: object
+      properties:
+        labels: { type: object, additionalProperties: { type: string }, description: "Empty value removes a label" }
+        lifecycle: { type: object, properties: { ttl: { $ref: "#/components/schemas/Duration" }, autoSleepAfter: { $ref: "#/components/schemas/Duration" }, wakeOnRequest: { type: boolean } } }
+        network: { type: object, properties: { egress: { $ref: "#/components/schemas/Egress" } }, description: "Replaces egress rules, applied to the running VM immediately" }
+    ExecRequest:
+      type: object
+      properties:
+        cmd: { type: array, items: { type: string } }
+        command: { type: string, description: "Run via /bin/sh -lc" }
+        cwd: { type: string }
+        env: { type: object, additionalProperties: { type: string } }
+        user: { type: string }
+        timeout: { $ref: "#/components/schemas/Duration" }
+        stdin: { type: string }
+        stdinBase64: { type: string }
+        tty: { type: boolean }
+    ExecResult:
+      type: object
+      properties:
+        exitCode: { type: integer }
+        signal: { type: integer }
+        timedOut: { type: boolean }
+        stdout: { type: string }
+        stderr: { type: string }
+        encoding: { type: string, enum: [base64] }
+        truncated: { type: boolean }
+        durationMs: { type: integer }
+    ExecFrame:
+      type: object
+      properties:
+        type: { type: string, enum: [stdout, stderr, exit, error] }
+        data: { type: string, contentEncoding: base64 }
+        exitCode: { type: integer }
+        signal: { type: integer }
+        timedOut: { type: boolean }
+        message: { type: string }
+    StartProcessRequest:
+      type: object
+      required: [command]
+      properties: { command: { type: string }, cwd: { type: string }, env: { type: object, additionalProperties: { type: string } }, user: { type: string } }
+    Process:
+      type: object
+      properties: { id: { type: string }, pid: { type: integer }, command: { type: string }, running: { type: boolean }, exitCode: { type: integer } }
+    FileInfo:
+      type: object
+      properties:
+        name: { type: string }
+        path: { type: string }
+        size: { type: integer }
+        mode: { type: string }
+        modTime: { type: string, format: date-time }
+        isDir: { type: boolean }
+        isSymlink: { type: boolean }
+        linkTarget: { type: string }
+    DirListing:
+      type: object
+      properties: { path: { type: string }, entries: { type: array, items: { $ref: "#/components/schemas/FileInfo" } }, truncated: { type: boolean } }
+    MkdirRequest:
+      type: object
+      required: [path]
+      properties: { path: { type: string }, parents: { type: boolean }, mode: { type: string } }
+    MoveRequest:
+      type: object
+      required: [from, to]
+      properties: { from: { type: string }, to: { type: string }, overwrite: { type: boolean } }
+    SnapshotRequest:
+      type: object
+      properties: { name: { type: string }, includeMemory: { type: boolean } }
+    RestoreRequest:
+      type: object
+      required: [snapshotId]
+      properties: { snapshotId: { type: string }, start: { type: boolean } }
+    Snapshot:
+      type: object
+      properties:
+        id: { type: string }
+        sandboxId: { type: string }
+        name: { type: string }
+        os: { type: string }
+        image: { type: string }
+        resources: { $ref: "#/components/schemas/Resources" }
+        hasMemory: { type: boolean }
+        sizeBytes: { type: integer }
+        createdAt: { type: string, format: date-time }
+    Image:
+      type: object
+      properties:
+        ref: { type: string }
+        digest: { type: string }
+        os: { type: string }
+        arch: { type: string }
+        sizeBytes: { type: integer }
+        pulledAt: { type: string, format: date-time }
+        source: { type: string }
+    PullImageRequest: { type: object, required: [ref], properties: { ref: { type: string } } }
+    SealImageRequest:
+      type: object
+      required: [as]
+      properties: { as: { type: string }, sshUser: { type: string }, sshPassword: { type: string } }
+    Operation:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string }
+        target: { type: string }
+        status: { type: string, enum: [running, succeeded, failed] }
+        error: { type: string }
+        result: {}
+    CreateKeyRequest:
+      type: object
+      required: [scopes]
+      properties:
+        name: { type: string }
+        scopes:
+          type: array
+          items: { type: string, enum: [sandbox:read, sandbox:write, sandbox:exec, files:read, files:write, snapshot:write, image:read, image:write, node:read, node:admin, key:admin, admin] }
+        selector: { type: object, additionalProperties: { type: string }, description: "Restrict the key to sandboxes with these labels" }
+        ttl: { $ref: "#/components/schemas/Duration" }
+    APIKey:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        scopes: { type: array, items: { type: string } }
+        selector: { type: object, additionalProperties: { type: string } }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+        revokedAt: { type: string, format: date-time }
+        token: { type: string, description: "Only in the create response" }
+    Event:
+      type: object
+      properties:
+        seq: { type: integer }
+        time: { type: string, format: date-time }
+        type: { type: string, examples: [sandbox.running, snapshot.created, image.pull.succeeded, killswitch.engaged] }
+        subject: { type: string }
+        actor: { type: string }
+        payload: { type: object }
+    Slots:
+      type: object
+      properties: { total: { type: integer }, used: { type: integer }, foreign: { type: integer }, queued: { type: integer } }
+    Capacity:
+      type: object
+      properties:
+        macosSlots: { $ref: "#/components/schemas/Slots" }
+        cpus: { type: integer }
+        memoryBytes: { type: integer }
+        memoryBudget: { type: integer }
+        memoryPressure: { type: string }
+        diskAvailBytes: { type: integer }
+        usedVCPUs: { type: integer }
+        usedMemoryBytes: { type: integer }
+        frozen: { type: boolean }
+        drivers: { type: array, items: { type: object, properties: { name: { type: string }, os: { type: string }, available: { type: boolean }, reason: { type: string } } } }
+    Info:
+      type: object
+      properties:
+        version: { type: string }
+        commit: { type: string }
+        hostOS: { type: string }
+        hostArch: { type: string }
+        features: { type: array, items: { type: string } }
+        nodeId: { type: string }
+        uptime: { $ref: "#/components/schemas/Duration" }
+        caller: { type: string }
+        scopes: { type: array, items: { type: string } }
+    Stats:
+      type: object
+      properties:
+        load1: { type: number }
+        load5: { type: number }
+        load15: { type: number }
+        memTotalBytes: { type: integer }
+        memAvailableBytes: { type: integer }
+        diskTotalBytes: { type: integer }
+        diskFreeBytes: { type: integer }
+        processes: { type: integer }
+        uptimeSec: { type: integer }
+    KillSwitchRequest:
+      type: object
+      required: [mode]
+      properties: { mode: { type: string, enum: [freeze, stop, kill] } }
+    KillSwitch:
+      type: object
+      properties:
+        engaged: { type: boolean }
+        mode: { type: string }
+        engagedAt: { type: string, format: date-time }
+        affected: { type: array, items: { type: string } }
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        requestId: { type: string }
+        slots: { $ref: "#/components/schemas/Slots" }

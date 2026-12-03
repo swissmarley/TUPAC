@@ -1,0 +1,9 @@
+/bin/
+/dist/
+*.test
+*.out
+.DS_Store
+swift/.build/
+swift/.swiftpm/
+apps/**/build/
+/fakevmm

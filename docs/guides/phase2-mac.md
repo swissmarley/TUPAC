@@ -1,0 +1,99 @@
+# Phase 2 on a real Mac — build, set up, validate
+
+This guide takes a Mac mini M1 (macOS 15+) from a fresh clone to running Linux and macOS
+sandboxes with the Phase 2 engine, and runs the validation spikes from RFC 0001 §17.
+Since Phase 3 the `tupac` CLI talks to the `tupacd` daemon: run `tupac up` after `tupac init`
+(see [api.md](api.md)). VMs run in detached `tupac-vmm` processes and survive daemon restarts.
+
+## 1. Build
+
+Requirements: Xcode command line tools (Swift 5.10+), Go 1.24+.
+
+```sh
+make build            # bin/tupac, bin/tupac-vmm (signed), bin/tupac-agent-{linux,darwin}-arm64
+bin/tupac-vmm probe   # must print "vzSupported": true
+sudo make install     # optional: /usr/local/bin + /usr/local/libexec/tupac
+```
+
+`make sign` ad-hoc signs `tupac-vmm` with `com.apple.security.virtualization`, which is all
+Virtualization.framework needs for NAT networking (no Apple-granted entitlement required).
+
+> The Swift sources were written without a Mac at hand; if `swift build` reports an API
+> mismatch, please paste the error — fixes are expected to be small.
+
+## 2. Initialize
+
+```sh
+# External SSD (recommended on 250 GB): format it APFS first, e.g. "TupacData".
+tupac init --storage-root /Volumes/TupacData
+tupac doctor           # read the report
+tupac doctor --fix     # pmset (no sleep, auto-restart), Spotlight off, Time Machine exclusion
+tupac up               # start the daemon for this session (or: sudo tupac service install)
+```
+
+Without an external disk, use a directory on the internal SSD, e.g.
+`tupac init --storage-root ~/TupacData` (doctor will warn about internal storage).
+
+## 3. Linux microVMs
+
+Get a kernel (see `guest/kernel/README.md`; the `guest-artifacts` CI workflow publishes one),
+then:
+
+```sh
+tupac guest install --kernel ~/Downloads/Image          # agent defaults to bin/tupac-agent-linux-arm64
+tupac image pull alpine:3.20
+tupac sandbox create --image alpine:3.20 --name a1 --network bridge
+tupac sandbox exec a1 -- uname -a
+tupac sandbox ssh a1                                     # interactive shell over vsock
+tupac sandbox cp ./script.sh a1:/root/script.sh
+tupac status
+tupac sandbox sleep a1 && tupac sandbox start a1          # save/restore memory
+tupac sandbox rm a1
+```
+
+Network profiles in Phase 2: `bridge` (trusted VZ NAT) and `isolated` (no NIC).
+`internet-only` is **refused** until the Phase 4 netstack can actually block your LAN; set
+`network.allow_unenforced = true` only if you understand that it then behaves like `bridge`.
+
+## 4. macOS VMs
+
+```sh
+tupac image pull ghcr.io/cirruslabs/macos-sequoia-base:latest    # ~25-30 GB on disk
+tupac image seal ghcr.io/cirruslabs/macos-sequoia-base:latest --as macos-15-tupac
+tupac sandbox create --image macos-15-tupac --name mac1 --network isolated
+tupac sandbox exec mac1 -- sw_vers
+```
+
+`image seal` boots the image once over NAT, logs in via SSH (`admin`/`admin` for these base
+images, override with `--ssh-user/--ssh-password`), installs `tupac-agent` as a LaunchDaemon on
+vsock port 1024 and registers a new image. Sealed sandboxes need neither SSH nor networking.
+The macOS SLA governs how you may use those images; review it for your use case.
+
+Try the 2-slot rule:
+
+```sh
+tupac sandbox create --image macos-15-tupac            # 2nd: ok
+tupac sandbox create --image macos-15-tupac            # 3rd: HTTP 429 macos-slots-exhausted
+tupac sandbox create --image macos-15-tupac --queue    # queued until a slot frees
+tupac sandbox sleep mac1                               # frees the slot -> queued one starts
+```
+
+## 5. Crash recovery
+
+```sh
+tupac sandbox create --image alpine:3.20 --name r1
+pkill -9 -f "tupac-vmm run --spec .*$(tupac sandbox get r1 | jq -r .id)"
+tupac status            # within 2 min r1 -> error (vmm_lost); `tupac sandbox start r1` boots it again
+tupac down && tupac up  # running VMs are re-adopted by the restarted daemon
+```
+
+## 6. Validation spikes
+
+```sh
+MACOS_IMG=macos-15-tupac scripts/spikes/run-all.sh alpine:3.20
+```
+
+Please share the summary block. It measures Linux boot latency (S3), verifies save/restore
+preserves memory (S2), re-adoption (S1 in CLI form), NAT connectivity, and the third-macOS-VM
+refusal (S7). S1 in its daemon form (LaunchDaemon under `_tupac`, headless, after reboot) is
+validated with the Phase 3 daemon.

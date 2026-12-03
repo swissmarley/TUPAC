@@ -1,0 +1,296 @@
+package engine
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	agentv1 "github.com/swissmarley/tupac/api/gen/agent/v1"
+	guestmacos "github.com/swissmarley/tupac/guest/macos"
+	"github.com/swissmarley/tupac/internal/driver"
+	"github.com/swissmarley/tupac/internal/driver/vz"
+	"github.com/swissmarley/tupac/internal/ids"
+	"github.com/swissmarley/tupac/internal/image"
+	"github.com/swissmarley/tupac/internal/sandbox"
+)
+
+// SealOptions configures SealMacOS.
+type SealOptions struct {
+	// AgentBinary is a darwin/arm64 tupac-agent build.
+	AgentBinary string
+	// SSHUser/SSHPassword log in to the base image (Tart images default to admin/admin).
+	SSHUser     string
+	SSHPassword string
+	// LeasesFile is the vmnet DHCP lease database (default /var/db/dhcpd_leases).
+	LeasesFile string
+	Progress   func(step string)
+}
+
+// SealMacOS boots a freshly imported macOS image once, installs tupac-agent as a
+// LaunchDaemon over SSH (NAT network), shuts it down cleanly and registers the result as a
+// new local image newRef. Sandboxes created from newRef have exec/files via vsock and do not
+// need SSH or networking.
+func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOptions) (image.Image, error) {
+	if opt.SSHUser == "" {
+		opt.SSHUser, opt.SSHPassword = "admin", "admin"
+	}
+	if opt.LeasesFile == "" {
+		opt.LeasesFile = "/var/db/dhcpd_leases"
+	}
+	step := func(s string) {
+		e.Log.Info("seal", "step", s)
+		if opt.Progress != nil {
+			opt.Progress(s)
+		}
+	}
+	agentBin, err := os.ReadFile(opt.AgentBinary)
+	if err != nil {
+		return image.Image{}, fmt.Errorf("seal: agent binary: %w", err)
+	}
+	if len(agentBin) < 4 || !bytes.Equal(agentBin[:4], []byte{0xcf, 0xfa, 0xed, 0xfe}) {
+		return image.Image{}, errors.New("seal: agent binary is not a 64-bit Mach-O (build with GOOS=darwin GOARCH=arm64)")
+	}
+	img, err := e.Images.Get(ref)
+	if err != nil {
+		return image.Image{}, err
+	}
+	if img.OS != image.MacOS {
+		return image.Image{}, fmt.Errorf("seal: %s is not a macOS image", ref)
+	}
+
+	spec := sandbox.Spec{Image: img.Ref, Name: "seal-" + ids.New("tmp")[4:], Network: sandbox.Network{Profile: sandbox.NetBridge},
+		Labels: map[string]string{"tupac.dev/purpose": "seal"}}
+	e.ApplyDefaults(&spec, img)
+	now := e.Now().UTC()
+	sb := &sandbox.Sandbox{ID: ids.New(ids.Sandbox), Spec: spec, DesiredState: sandbox.Running, Generation: 1, NodeID: NodeID, CreatedAt: now, UpdatedAt: now}
+	if err := e.locked(func() error {
+		if err := e.admit(ctx, sb); err != nil {
+			return err
+		}
+		sb.State = sandbox.Provisioning
+		return e.save(sb)
+	}); err != nil {
+		return image.Image{}, err
+	}
+	defer func() {
+		if _, err := e.Destroy(context.Background(), sb.ID); err != nil {
+			e.Log.Error("seal: cleanup failed", "sandbox", sb.ID, "err", err)
+		}
+	}()
+	d := e.Drivers[sandbox.MacOS]
+	step("cloning base image")
+	if err := d.Prepare(ctx, sb, img); err != nil {
+		return image.Image{}, err
+	}
+	_ = e.locked(func() error { _ = sb.Transition(sandbox.Starting, "", e.Now().UTC()); return e.save(sb) })
+	step("booting macOS (first boot can take a minute)")
+	if err := d.Start(ctx, sb, img, driver.StartOptions{SkipAgent: true}); err != nil {
+		return image.Image{}, err
+	}
+	_ = e.locked(func() error { _ = sb.Transition(sandbox.Running, "seal", e.Now().UTC()); return e.save(sb) })
+
+	mac := vz.MACAddress(sb.ID)
+	step("waiting for DHCP lease of " + mac)
+	ip, err := waitLease(ctx, opt.LeasesFile, mac, 5*time.Minute)
+	if err != nil {
+		return image.Image{}, err
+	}
+	step("connecting over SSH to " + ip)
+	client, err := dialSSH(ctx, ip, opt.SSHUser, opt.SSHPassword, 5*time.Minute)
+	if err != nil {
+		return image.Image{}, err
+	}
+	defer client.Close()
+
+	step("installing tupac-agent")
+	if err := sshRun(client, "cat > /tmp/tupac-agent && chmod 755 /tmp/tupac-agent", bytes.NewReader(agentBin)); err != nil {
+		return image.Image{}, fmt.Errorf("seal: upload agent: %w", err)
+	}
+	if err := sshRun(client, "cat > /tmp/dev.tupac.agent.plist", bytes.NewReader(guestmacos.AgentLaunchDaemon)); err != nil {
+		return image.Image{}, fmt.Errorf("seal: upload plist: %w", err)
+	}
+	install := strings.Join([]string{
+		"mkdir -p /usr/local/libexec",
+		"mv /tmp/tupac-agent " + guestmacos.AgentInstallPath,
+		"chown root:wheel " + guestmacos.AgentInstallPath,
+		"mv /tmp/dev.tupac.agent.plist " + guestmacos.LaunchDaemonPath,
+		"chown root:wheel " + guestmacos.LaunchDaemonPath,
+		"chmod 644 " + guestmacos.LaunchDaemonPath,
+		"launchctl bootout system " + guestmacos.LaunchDaemonPath + " 2>/dev/null || true",
+		"launchctl bootstrap system " + guestmacos.LaunchDaemonPath,
+	}, " && ")
+	// sudo -S reads the password from stdin; the command itself never contains it.
+	if err := sshRun(client, "sudo -S -p '' sh -c '"+install+"'", strings.NewReader(opt.SSHPassword+"\n")); err != nil {
+		return image.Image{}, fmt.Errorf("seal: install agent: %w", err)
+	}
+
+	step("verifying agent over vsock")
+	ac, err := d.Agent(sb)
+	if err != nil {
+		return image.Image{}, err
+	}
+	actx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	info, err := ac.WaitReady(actx)
+	cancel()
+	if err != nil {
+		ac.Close()
+		return image.Image{}, fmt.Errorf("seal: agent did not answer over vsock: %w", err)
+	}
+	step("agent " + info.AgentVersion + " running on " + info.OsRelease + "; shutting down")
+	_, _ = ac.API.Shutdown(ctx, &agentv1.ShutdownRequest{})
+	ac.Close()
+	if err := d.Stop(ctx, sb, false); err != nil {
+		return image.Image{}, err
+	}
+
+	step("registering sealed image " + newRef)
+	h := sha256.New()
+	h.Write([]byte(img.Digest))
+	h.Write(agentBin)
+	digest := "sha256:" + hex.EncodeToString(h.Sum(nil))
+	dir := filepath.Join(e.Storage.Layout.MacOSImages(), strings.TrimPrefix(digest, "sha256:"))
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return image.Image{}, err
+	}
+	src := e.Storage.Layout.Sandbox(sb.ID)
+	for _, f := range []string{"disk.img", "aux.img"} {
+		_ = os.Remove(filepath.Join(dir, f))
+		if _, err := e.Storage.Clone(filepath.Join(src, f), filepath.Join(dir, f)); err != nil {
+			return image.Image{}, err
+		}
+	}
+	if _, err := e.Storage.Clone(filepath.Join(img.Dir, "hw-model.bin"), filepath.Join(dir, "hw-model.bin")); err != nil && !errors.Is(err, os.ErrExist) {
+		return image.Image{}, err
+	}
+	fi, _ := os.Stat(filepath.Join(dir, "disk.img"))
+	sealed := img
+	sealed.Digest, sealed.Dir, sealed.PulledAt = digest, dir, e.Now().UTC()
+	meta := *img.MacOS
+	meta.Source = img.MacOS.Source + "+sealed"
+	if fi != nil {
+		meta.DiskBytes = fi.Size()
+	}
+	sealed.MacOS = &meta
+	if err := os.WriteFile(filepath.Join(dir, ".complete"), nil, 0o640); err != nil {
+		return image.Image{}, err
+	}
+	return sealed, e.Images.Register(newRef, sealed)
+}
+
+// normalizeMAC strips leading zeros per octet, matching the vmnet lease file format.
+func normalizeMAC(mac string) string {
+	parts := strings.Split(strings.ToLower(mac), ":")
+	for i, p := range parts {
+		p = strings.TrimLeft(p, "0")
+		if p == "" {
+			p = "0"
+		}
+		parts[i] = p
+	}
+	return strings.Join(parts, ":")
+}
+
+// findLease scans a macOS bootpd lease database for hw_address=1,<mac>.
+func findLease(r io.Reader, mac string) string {
+	want := "1," + normalizeMAC(mac)
+	sc := bufio.NewScanner(r)
+	var ip, hw string
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		switch {
+		case line == "{":
+			ip, hw = "", ""
+		case strings.HasPrefix(line, "ip_address="):
+			ip = strings.TrimPrefix(line, "ip_address=")
+		case strings.HasPrefix(line, "hw_address="):
+			hw = normalizeMACField(strings.TrimPrefix(line, "hw_address="))
+		case line == "}":
+			if hw == want && ip != "" {
+				return ip
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeMACField(f string) string {
+	typ, mac, ok := strings.Cut(f, ",")
+	if !ok {
+		return f
+	}
+	return typ + "," + normalizeMAC(mac)
+}
+
+func waitLease(ctx context.Context, path, mac string, timeout time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if f, err := os.Open(path); err == nil {
+			ip := findLease(f, mac)
+			f.Close()
+			if ip != "" {
+				return ip, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return "", fmt.Errorf("seal: no DHCP lease for %s in %s after %v", mac, path, timeout)
+}
+
+func dialSSH(ctx context.Context, ip, user, password string, timeout time.Duration) (*ssh.Client, error) {
+	cfg := &ssh.ClientConfig{
+		User: user,
+		Auth: []ssh.AuthMethod{ssh.Password(password), ssh.KeyboardInteractive(func(string, string, []string, []bool) ([]string, error) {
+			return []string{password}, nil
+		})},
+		// The VM was cloned from a known image seconds ago and is only reachable on the
+		// host-local vmnet NAT network, so there is no prior host key to pin.
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         10 * time.Second,
+	}
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		c, err := ssh.Dial("tcp", net.JoinHostPort(ip, "22"), cfg)
+		if err == nil {
+			return c, nil
+		}
+		lastErr = err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+	return nil, fmt.Errorf("seal: ssh %s@%s: %w", user, ip, lastErr)
+}
+
+func sshRun(c *ssh.Client, cmd string, stdin io.Reader) error {
+	s, err := c.NewSession()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	s.Stdin = stdin
+	var out bytes.Buffer
+	s.Stdout, s.Stderr = &out, &out
+	if err := s.Run(cmd); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
+	}
+	return nil
+}
