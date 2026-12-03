@@ -80,7 +80,7 @@ func TestWriteResolverAndAuthKey(t *testing.T) {
 		t.Fatalf("%s %v", p, err)
 	}
 	b, _ := os.ReadFile(p)
-	if !strings.Contains(string(b), "nameserver 127.0.0.1\nport 5353\n") {
+	if !strings.Contains(string(b), "nameserver 127.0.0.1\nport 53535\n") {
 		t.Fatalf("resolver: %q", b)
 	}
 	cfg.Preview.DNSListen = []string{"tailscale:53"}

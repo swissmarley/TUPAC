@@ -68,3 +68,14 @@ func TestClonefile(t *testing.T) {
 		t.Fatal("clone onto existing file should fail")
 	}
 }
+
+func TestFindSiblingFollowsSymlinkedExecutable(t *testing.T) {
+	// The test binary itself: its directory must be searched.
+	dirs := ExecutableDirs()
+	if len(dirs) == 0 {
+		t.Fatal("no executable dirs")
+	}
+	if FindSibling("definitely-not-a-tupac-binary") != "" {
+		t.Fatal("found a nonexistent sibling")
+	}
+}

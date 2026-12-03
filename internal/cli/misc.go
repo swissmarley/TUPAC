@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/swissmarley/tupac/internal/config"
 	"github.com/swissmarley/tupac/pkg/types"
+	"golang.org/x/term"
 )
 
 func (a *App) statusCmd() *cobra.Command {
@@ -83,12 +85,29 @@ func (a *App) imageCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintln(a.Err, "pulling", args[0], "(the daemon downloads and unpacks it)…")
-			op, err := cl.PullImage(cmd.Context(), args[0])
+			ref := args[0]
+			fmt.Fprintln(a.Err, "pulling", ref, "(the daemon downloads and unpacks it; macOS images are tens of GB)…")
+			op, err := cl.StartPullImage(cmd.Context(), ref)
 			if err != nil {
 				return err
 			}
-			return a.printJSON(op.Result)
+			op, err = cl.WaitOperation(cmd.Context(), op, a.progressPrinter())
+			if errors.Is(err, context.Canceled) {
+				fmt.Fprintf(a.Err, "\nstopped following; the pull continues in the daemon. Run `tupac image pull %s` again to follow it, or `tupac image ls`.\n", ref)
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if a.g.jsonOut {
+				return a.printJSON(op)
+			}
+			if img, err := cl.GetImage(cmd.Context(), ref); err == nil {
+				fmt.Fprintf(a.Out, "pulled %s (%s, %s) in %s\n", img.Ref, img.OS, config.ByteSize(img.SizeBytes).Human(), time.Since(op.StartedAt).Round(time.Second))
+			} else {
+				fmt.Fprintf(a.Out, "pulled %s\n", ref)
+			}
+			return nil
 		},
 	}
 	ls := &cobra.Command{
@@ -149,7 +168,11 @@ func (a *App) imageCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.printJSON(op.Result)
+			if a.g.jsonOut {
+				return a.printJSON(op)
+			}
+			fmt.Fprintf(a.Out, "sealed %s as %s\n", args[0], seal.As)
+			return nil
 		},
 	}
 	sealCmd.Flags().StringVar(&seal.As, "as", "", "reference for the sealed image (required)")
@@ -527,4 +550,49 @@ paused (--mode freeze, default, resumable), shut down (--mode stop) or powered o
 	cmd.Flags().StringVar(&mode, "mode", "freeze", "freeze | stop | kill")
 	cmd.Flags().BoolVar(&release, "release", false, "release (re-arm) the kill switch")
 	return cmd
+}
+
+// progressPrinter renders a running operation's progress on stderr: a live line on a
+// terminal, a line every 30 s otherwise (logs, CI).
+func (a *App) progressPrinter() func(types.Operation) {
+	tty := false
+	if f, ok := a.Err.(*os.File); ok {
+		tty = term.IsTerminal(int(f.Fd()))
+	}
+	var last time.Time
+	var lastDone int64
+	var lastAt time.Time
+	return func(op types.Operation) {
+		now := time.Now()
+		if op.Status != "running" {
+			if tty {
+				fmt.Fprint(a.Err, "\r\033[K")
+			}
+			return
+		}
+		if !tty && now.Sub(last) < 30*time.Second {
+			return
+		}
+		last = now
+		line := "waiting for the registry…"
+		if p := op.Progress; p != nil {
+			line = config.ByteSize(p.DoneBytes).Human()
+			if p.TotalBytes > 0 {
+				line += fmt.Sprintf(" / %s (%d%%)", config.ByteSize(p.TotalBytes).Human(), 100*p.DoneBytes/p.TotalBytes)
+			}
+			if !lastAt.IsZero() && now.After(lastAt) && p.DoneBytes >= lastDone {
+				rate := float64(p.DoneBytes-lastDone) / now.Sub(lastAt).Seconds()
+				line += fmt.Sprintf(" · %s/s", config.ByteSize(int64(rate)).Human())
+			}
+			lastDone, lastAt = p.DoneBytes, now
+		}
+		if !op.StartedAt.IsZero() {
+			line += " · " + time.Since(op.StartedAt).Round(time.Second).String()
+		}
+		if tty {
+			fmt.Fprintf(a.Err, "\r\033[K  %s", line)
+		} else {
+			fmt.Fprintln(a.Err, " ", line)
+		}
+	}
 }

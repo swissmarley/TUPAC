@@ -411,9 +411,25 @@ func TestSandboxLifecycleExecFilesOverAPI(t *testing.T) {
 	if got, err := c.DeleteSandbox(ctx(t), sb.ID, client.Wait("true")); err != nil || got.State != "destroyed" {
 		t.Fatalf("delete %+v %v", got, err)
 	}
+	// Events reach the SSE subscriber asynchronously: the last ones may still be in flight
+	// when DELETE ?wait returns, so wait for them (bounded) before asserting.
+	wantEvents := []string{"sandbox.provisioning", "sandbox.running", "sandbox.stopped", "sandbox.sleeping", "sandbox.destroyed", "exec.started"}
+	allSeen := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, w := range wantEvents {
+			if !seen[w] {
+				return false
+			}
+		}
+		return true
+	}
+	for deadline := time.Now().Add(10 * time.Second); !allSeen() && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	for _, want := range []string{"sandbox.provisioning", "sandbox.running", "sandbox.stopped", "sandbox.sleeping", "sandbox.destroyed", "exec.started"} {
+	for _, want := range wantEvents {
 		if !seen[want] {
 			t.Errorf("event %s not observed (seen %v)", want, seen)
 		}

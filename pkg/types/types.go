@@ -383,6 +383,16 @@ type Operation struct {
 	Status string `json:"status"` // running | succeeded | failed
 	Error  string `json:"error,omitempty"`
 	Result any    `json:"result,omitempty"`
+	// Progress of a running transfer (image pulls); Total is 0 when unknown.
+	Progress *OperationProgress `json:"progress,omitempty"`
+	// StartedAt is when the operation began.
+	StartedAt time.Time `json:"startedAt"`
+}
+
+// OperationProgress reports bytes transferred by a running operation.
+type OperationProgress struct {
+	DoneBytes  int64 `json:"doneBytes"`
+	TotalBytes int64 `json:"totalBytes,omitempty"`
 }
 
 // CreateKeyRequest is the body of POST /v1/keys.

@@ -869,6 +869,11 @@ components:
         status: { type: string, enum: [running, succeeded, failed] }
         error: { type: string }
         result: {}
+        startedAt: { type: string, format: date-time }
+        progress:
+          type: object
+          description: Bytes transferred by a running image pull (totalBytes is omitted when unknown)
+          properties: { doneBytes: { type: integer }, totalBytes: { type: integer } }
     CreateKeyRequest:
       type: object
       required: [scopes]

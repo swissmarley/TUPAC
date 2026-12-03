@@ -350,13 +350,60 @@ func (c *Client) GetImage(ctx context.Context, ref string) (types.Image, error) 
 // PullImage pulls an image and waits for the operation to finish.
 func (c *Client) PullImage(ctx context.Context, ref string) (types.Operation, error) {
 	var out types.Operation
-	return out, c.do(ctx, "POST", "/v1/images", types.PullImageRequest{Ref: ref}, &out, Query("wait", "true"))
+	if err := c.do(ctx, "POST", "/v1/images", types.PullImageRequest{Ref: ref}, &out, Query("wait", "true")); err != nil {
+		return out, err
+	}
+	// The server waits at most 30 minutes; large (macOS) images can take longer.
+	return c.WaitOperation(ctx, out, nil)
+}
+
+// StartPullImage starts pulling an image and returns the running operation at once
+// (a pull of the same reference already in progress is joined, not restarted).
+func (c *Client) StartPullImage(ctx context.Context, ref string) (types.Operation, error) {
+	var out types.Operation
+	return out, c.do(ctx, "POST", "/v1/images", types.PullImageRequest{Ref: ref}, &out)
+}
+
+// Operation returns the current state of an asynchronous operation.
+func (c *Client) Operation(ctx context.Context, id string) (types.Operation, error) {
+	var out types.Operation
+	return out, c.do(ctx, "GET", "/v1/operations/"+esc(id), nil, &out)
+}
+
+// WaitOperation polls op until it is no longer running, calling onUpdate (if set) with
+// each observed state. A failed operation is returned as an error.
+func (c *Client) WaitOperation(ctx context.Context, op types.Operation, onUpdate func(types.Operation)) (types.Operation, error) {
+	for op.Status == "running" {
+		if onUpdate != nil {
+			onUpdate(op)
+		}
+		select {
+		case <-ctx.Done():
+			return op, ctx.Err()
+		case <-time.After(time.Second):
+		}
+		next, err := c.Operation(ctx, op.ID)
+		if err != nil {
+			return op, err
+		}
+		op = next
+	}
+	if onUpdate != nil {
+		onUpdate(op)
+	}
+	if op.Status == "failed" {
+		return op, &Error{Status: 422, Type: "operation/failed", Title: op.Kind + " failed", Detail: op.Error}
+	}
+	return op, nil
 }
 
 // SealImage installs tupac-agent into a macOS image and waits.
 func (c *Client) SealImage(ctx context.Context, ref string, req types.SealImageRequest) (types.Operation, error) {
 	var out types.Operation
-	return out, c.do(ctx, "POST", "/v1/images/"+esc(ref)+"/seal", req, &out, Query("wait", "true"))
+	if err := c.do(ctx, "POST", "/v1/images/"+esc(ref)+"/seal", req, &out, Query("wait", "true")); err != nil {
+		return out, err
+	}
+	return c.WaitOperation(ctx, out, nil)
 }
 
 // DeleteImage removes an image.
