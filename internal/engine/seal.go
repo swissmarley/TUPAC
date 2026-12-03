@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -70,7 +71,16 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 		return image.Image{}, fmt.Errorf("seal: %s is not a macOS image", ref)
 	}
 
-	spec := sandbox.Spec{Image: img.Ref, Name: "seal-" + ids.New("tmp")[4:], Network: sandbox.Network{Profile: sandbox.NetBridge},
+	// With the netstack the seal VM gets its address from the netstack's DHCP and is reached
+	// over SSH from inside its own network: no internet access is needed (isolated). With
+	// network.mode = "nat" it uses Apple's NAT and the vmnet lease database instead.
+	gd, viaNetstack := e.Network.(GuestDialer)
+	viaNetstack = viaNetstack && e.Network != nil
+	profile := sandbox.NetBridge
+	if viaNetstack {
+		profile = sandbox.NetIsolated
+	}
+	spec := sandbox.Spec{Image: img.Ref, Name: "seal-" + ids.New("tmp")[4:], Network: sandbox.Network{Profile: profile},
 		Labels: map[string]string{"tupac.dev/purpose": "seal"}}
 	e.ApplyDefaults(&spec, img)
 	now := e.Now().UTC()
@@ -95,20 +105,38 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 		return image.Image{}, err
 	}
 	_ = e.locked(func() error { _ = sb.Transition(sandbox.Starting, "", e.Now().UTC()); return e.save(sb) })
+	if viaNetstack {
+		if err := e.attachNet(sb); err != nil {
+			return image.Image{}, err
+		}
+		defer e.detachNet(sb.ID)
+	}
 	step("booting macOS (first boot can take a minute)")
 	if err := d.Start(ctx, sb, img, driver.StartOptions{SkipAgent: true}); err != nil {
 		return image.Image{}, err
 	}
 	_ = e.locked(func() error { _ = sb.Transition(sandbox.Running, "seal", e.Now().UTC()); return e.save(sb) })
 
-	mac := vz.MACAddress(sb.ID)
-	step("waiting for DHCP lease of " + mac)
-	ip, err := waitLease(ctx, opt.LeasesFile, mac, 5*time.Minute)
-	if err != nil {
-		return image.Image{}, err
+	var dial func(ctx context.Context) (net.Conn, error)
+	target := ""
+	if viaNetstack {
+		target = "the guest's sandbox network"
+		dial = func(ctx context.Context) (net.Conn, error) { return gd.DialGuest(ctx, sb.ID, 22) }
+	} else {
+		mac := vz.MACAddress(sb.ID)
+		step("waiting for DHCP lease of " + mac)
+		ip, err := waitLease(ctx, opt.LeasesFile, mac, 5*time.Minute)
+		if err != nil {
+			return image.Image{}, err
+		}
+		target = ip
+		dial = func(ctx context.Context) (net.Conn, error) {
+			var nd net.Dialer
+			return nd.DialContext(ctx, "tcp", net.JoinHostPort(ip, "22"))
+		}
 	}
-	step("connecting over SSH to " + ip)
-	client, err := dialSSH(ctx, ip, opt.SSHUser, opt.SSHPassword, 5*time.Minute)
+	step("waiting for macOS to accept SSH on " + target + " (Remote Login must be on in the base image)")
+	client, err := dialSSH(ctx, dial, target, opt.SSHUser, opt.SSHPassword, 10*time.Minute)
 	if err != nil {
 		return image.Image{}, err
 	}
@@ -252,23 +280,36 @@ func waitLease(ctx context.Context, path, mac string, timeout time.Duration) (st
 	return "", fmt.Errorf("seal: no DHCP lease for %s in %s after %v", mac, path, timeout)
 }
 
-func dialSSH(ctx context.Context, ip, user, password string, timeout time.Duration) (*ssh.Client, error) {
+func dialSSH(ctx context.Context, dial func(context.Context) (net.Conn, error), target, user, password string, timeout time.Duration) (*ssh.Client, error) {
 	cfg := &ssh.ClientConfig{
 		User: user,
 		Auth: []ssh.AuthMethod{ssh.Password(password), ssh.KeyboardInteractive(func(string, string, []string, []bool) ([]string, error) {
 			return []string{password}, nil
 		})},
-		// The VM was cloned from a known image seconds ago and is only reachable on the
-		// host-local vmnet NAT network, so there is no prior host key to pin.
+		// The VM was cloned from a public base image moments ago and is only reachable on a
+		// private network (the sandbox netstack or the host-local NAT): there is no prior
+		// host key to pin.
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         10 * time.Second,
+		Timeout:         15 * time.Second,
 	}
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		c, err := ssh.Dial("tcp", net.JoinHostPort(ip, "22"), cfg)
+		dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		conn, err := dial(dctx)
+		cancel()
 		if err == nil {
-			return c, nil
+			_ = conn.SetDeadline(time.Now().Add(30 * time.Second)) // bound the handshake
+			c, chans, reqs, herr := ssh.NewClientConn(conn, "guest:22", cfg)
+			if herr == nil {
+				_ = conn.SetDeadline(time.Time{})
+				return ssh.NewClient(c, chans, reqs), nil
+			}
+			conn.Close()
+			err = herr
+			if strings.Contains(herr.Error(), "unable to authenticate") {
+				return nil, fmt.Errorf("seal: ssh %s@%s: wrong credentials (use --ssh-user/--ssh-password): %w", user, target, herr)
+			}
 		}
 		lastErr = err
 		select {
@@ -277,7 +318,7 @@ func dialSSH(ctx context.Context, ip, user, password string, timeout time.Durati
 		case <-time.After(3 * time.Second):
 		}
 	}
-	return nil, fmt.Errorf("seal: ssh %s@%s: %w", user, ip, lastErr)
+	return nil, fmt.Errorf("seal: ssh %s@%s did not answer within %v: %w", user, target, timeout, lastErr)
 }
 
 func sshRun(c *ssh.Client, cmd string, stdin io.Reader) error {
@@ -287,10 +328,29 @@ func sshRun(c *ssh.Client, cmd string, stdin io.Reader) error {
 	}
 	defer s.Close()
 	s.Stdin = stdin
-	var out bytes.Buffer
-	s.Stdout, s.Stderr = &out, &out
+	// The SSH library copies stdout and stderr in two goroutines: share one buffer only
+	// through a lock.
+	out := &lockedBuffer{}
+	s.Stdout, s.Stderr = out, out
 	if err := s.Run(cmd); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
 	}
 	return nil
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
