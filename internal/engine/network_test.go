@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -157,5 +159,48 @@ func TestIsolatedSandboxReachableOnlyFromHost(t *testing.T) {
 	}
 	if _, err := h.e.Destroy(ctx, sb.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestSealMacOSOverNetstack: with the netstack (default) the seal VM gets its address from
+// the netstack's DHCP and SSH is reached through the sandbox network — no vmnet lease file.
+// The fake VMM emulates Remote Login (admin/admin) and the agent over vsock.
+func TestSealMacOSOverNetstack(t *testing.T) {
+	h := newHarness(t)
+	withNetstack(t, h)
+	agent := filepath.Join(t.TempDir(), "tupac-agent-darwin-arm64")
+	if err := os.WriteFile(agent, append([]byte{0xcf, 0xfa, 0xed, 0xfe}, make([]byte, 64)...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var steps []string
+	img, err := h.e.SealMacOS(ctxT(t), h.macos, "local/macos-15-sealed:latest", SealOptions{
+		AgentBinary: agent,
+		LeasesFile:  filepath.Join(t.TempDir(), "no-such-leases-file"), // must not be needed
+		Progress:    func(s string) { steps = append(steps, s) },
+	})
+	if err != nil {
+		t.Fatalf("seal: %v (steps %q)", err, steps)
+	}
+	if img.OS != "macos" || !strings.HasSuffix(img.MacOS.Source, "+sealed") {
+		t.Fatalf("sealed image: %+v", img)
+	}
+	if _, err := h.e.Images.Get("local/macos-15-sealed:latest"); err != nil {
+		t.Fatalf("sealed image not registered: %v", err)
+	}
+	joined := strings.Join(steps, " | ")
+	if strings.Contains(joined, "DHCP lease") || !strings.Contains(joined, "sandbox network") {
+		t.Fatalf("seal must use the netstack, steps: %s", joined)
+	}
+	// The temporary seal sandbox is gone and the slot is free again.
+	list, _ := h.e.List(false)
+	for _, sb := range list {
+		if sb.Spec.Labels["tupac.dev/purpose"] == "seal" {
+			t.Fatalf("seal sandbox left behind: %s %s", sb.ID, sb.State)
+		}
+	}
+	// Wrong credentials fail fast with a clear message.
+	_, err = h.e.SealMacOS(ctxT(t), h.macos, "local/x:latest", SealOptions{AgentBinary: agent, SSHUser: "admin", SSHPassword: "nope"})
+	if err == nil || !strings.Contains(err.Error(), "wrong credentials") {
+		t.Fatalf("bad password: %v", err)
 	}
 }

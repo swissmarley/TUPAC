@@ -92,5 +92,10 @@ func (f *fake) startGuestNet() (*guestsim.Guest, error) {
 		}
 	})
 	go func() { _ = (&http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}).Serve(l) }()
+	if f.spec.OS == "macos" { // base images have Remote Login on (image seal)
+		if sl, err := g.ListenTCP(22); err == nil {
+			go serveFakeSSH(sl)
+		}
+	}
 	return g, nil
 }
