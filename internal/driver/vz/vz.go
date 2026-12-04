@@ -124,6 +124,13 @@ func (d *Driver) Prepare(_ context.Context, sb *sandbox.Sandbox, img image.Image
 		if _, err := d.Storage.Clone(filepath.Join(img.Dir, "aux.img"), filepath.Join(dir, "aux.img")); err != nil {
 			return err
 		}
+		// The clone boots with the identity its auxiliary storage was created for (images
+		// without one get a fresh identifier from tupac-vmm on first boot).
+		if mid, ok := image.MacOSMachineID(img.Dir); ok {
+			if err := os.WriteFile(filepath.Join(dir, image.MachineIDFile), mid, 0o600); err != nil {
+				return err
+			}
+		}
 		if _, err := d.Storage.Clone(filepath.Join(img.Dir, "disk.img"), disk); err != nil {
 			return err
 		}
@@ -229,7 +236,7 @@ func (d *Driver) BuildSpec(sb *sandbox.Sandbox, img image.Image, resume bool) (*
 		}
 		spec.MacOS = &vmm.MacOSBoot{
 			HardwareModel:     filepath.Join(img.Dir, "hw-model.bin"),
-			MachineIdentifier: filepath.Join(dir, "machine-id.bin"), // generated on first boot
+			MachineIdentifier: filepath.Join(dir, image.MachineIDFile), // from the image (Prepare), else generated on first boot
 			AuxStorage:        filepath.Join(dir, "aux.img"),
 			Display:           vmm.Display{Width: w, Height: h, PPI: 80},
 		}

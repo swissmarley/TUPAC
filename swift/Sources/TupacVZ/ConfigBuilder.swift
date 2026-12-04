@@ -141,7 +141,8 @@ public final class ConfigBuilder {
         }
         p.hardwareModel = hw
 
-        // Every sandbox gets its own machine identifier (generated on first boot, then kept).
+        // The identifier comes from the image (tupacd writes it before the first boot, so the
+        // VM matches its auxiliary storage); only images without one get a fresh identifier.
         let idURL = URL(fileURLWithPath: m.machineIdentifier)
         if let data = try? Data(contentsOf: idURL), let mid = VZMacMachineIdentifier(dataRepresentation: data) {
             p.machineIdentifier = mid
