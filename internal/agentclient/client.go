@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 
 	agentv1 "github.com/swissmarley/tupac/api/gen/agent/v1"
@@ -41,6 +42,13 @@ func DialNetwork(network, addr string) (*Client, error) {
 			return d.DialContext(ctx, network, addr)
 		}),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(8<<20), grpc.MaxCallSendMsgSize(8<<20)),
+		// gRPC's default reconnect backoff grows to 120s: while a guest boots, WaitReady
+		// would then probe the agent only every minute or two and can miss it entirely.
+		// The transport is a local socket, so retrying every second costs nothing.
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff:           backoff.Config{BaseDelay: 100 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: time.Second},
+			MinConnectTimeout: 2 * time.Second,
+		}),
 	)
 	if err != nil {
 		return nil, err
