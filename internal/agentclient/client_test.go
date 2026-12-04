@@ -202,3 +202,38 @@ func TestParseCmdline(t *testing.T) {
 		t.Fatalf("%+v", bp)
 	}
 }
+
+// TestWaitReadyFindsLateAgent: an agent that comes up long after the host started waiting
+// (a slow macOS boot) is found within about a second, not after gRPC's default reconnect
+// backoff, which grows to two minutes.
+func TestWaitReadyFindsLateAgent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits 10s")
+	}
+	sock := filepath.Join(shortTempDir(t), "agent.sock")
+	c, err := agentclient.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	up := make(chan time.Time, 1)
+	go func() {
+		time.Sleep(10 * time.Second)
+		l, err := agent.Listen("unix:" + sock)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		t.Cleanup(func() { l.Close() })
+		up <- time.Now()
+		agent.NewServer(logging.Discard()).Serve(l)
+	}()
+	wctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := c.WaitReady(wctx); err != nil {
+		t.Fatal(err)
+	}
+	if lag := time.Since(<-up); lag > 2500*time.Millisecond {
+		t.Fatalf("agent found %v after it started listening, want under 2.5s", lag.Round(time.Millisecond))
+	}
+}

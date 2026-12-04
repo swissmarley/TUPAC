@@ -391,15 +391,7 @@ func sealDiagnostics(ctx context.Context, dial func(context.Context) (net.Conn, 
 		return "\n(could not log in over SSH to collect diagnostics: " + err.Error() + ")"
 	}
 	defer c.Close()
-	root := strings.Join([]string{
-		"echo \"--- clock\"; date; sysctl -n kern.boottime",
-		"echo \"--- process\"; pgrep -lf tupac-agent || echo \"(no tupac-agent process)\"",
-		"echo \"--- launchd\"; launchctl print system/dev.tupac.agent 2>&1 | head -40",
-		"launchctl print-disabled system 2>&1 | grep -i tupac",
-		"echo \"--- background items\"; sfltool dumpbtm 2>&1 | grep -i -B4 -A14 tupac | head -60",
-		"echo \"--- agent log\"; tail -40 /var/log/tupac-agent.log 2>&1",
-		"echo \"--- system log\"; log show --last 15m --style compact --predicate \"eventMessage CONTAINS[c] \\\"tupac\\\"\" 2>&1 | tail -40",
-	}, "; ")
+	root := sealDiagScript()
 	cmd := "ls -l " + guestmacos.AgentInstallPath + " " + guestmacos.LaunchDaemonPath + " 2>&1; " +
 		"sudo -S -p '' sh -c '" + root + "'"
 	out, err := sshOutput(c, cmd, strings.NewReader(opt.SSHPassword+"\n"))
@@ -409,12 +401,32 @@ func sealDiagnostics(ctx context.Context, dial func(context.Context) (net.Conn, 
 	return "\n--- guest diagnostics ---\n" + out
 }
 
+// sealDiagScript is the shell script sealDiagnostics runs as root in the guest (inside
+// sh -c '…', so it must not contain single quotes).
+func sealDiagScript() string {
+	return strings.Join([]string{
+		"echo \"--- clock\"; date; sysctl -n kern.boottime",
+		"echo \"--- process\"; pgrep -lf tupac-agent || echo \"(no tupac-agent process)\"",
+		"echo \"--- launchd\"; launchctl print system/dev.tupac.agent 2>&1 | head -40",
+		"launchctl print-disabled system 2>&1 | grep -i tupac",
+		"echo \"--- background items\"; sfltool dumpbtm 2>&1 | grep -i -B4 -A14 tupac | head -60",
+		"echo \"--- agent log\"; tail -40 /var/log/tupac-agent.log 2>&1",
+		"echo \"--- system log\"; log show --last 15m --style compact --predicate \"eventMessage CONTAINS[c] \\\"tupac\\\"\" 2>&1 | tail -40",
+		// A guest that resets during boot (panic, watchdog) leaves the agent no time to answer.
+		"echo \"--- uptime and memory\"; uptime; sysctl hw.memsize vm.swapusage; memory_pressure -Q 2>&1 | tail -1",
+		"echo \"--- previous shutdown causes\"; log show --last 1h --style compact --predicate \"eventMessage CONTAINS \\\"Previous shutdown cause\\\"\" 2>&1 | tail -6",
+		"echo \"--- crash reports\"; ls -lt /Library/Logs/DiagnosticReports 2>&1 | head -10",
+		"f=$(ls -t /Library/Logs/DiagnosticReports/*.panic 2>/dev/null | head -1); if [ -n \"$f\" ]; then echo \"== $f\"; head -c 2500 \"$f\"; echo; fi",
+	}, "; ")
+}
+
 // sealRestartAgent (re)starts the agent by hand after a failed boot check and tries vsock
 // again, to tell a service launchd did not keep from an agent the host cannot reach.
 func (e *Engine) sealRestartAgent(ctx context.Context, d driver.Driver, sb *sandbox.Sandbox, dial func(context.Context) (net.Conn, error), opt SealOptions) string {
 	c, err := dialSSH(ctx, dial, "guest", opt.SSHUser, opt.SSHPassword, time.Minute)
 	if err != nil {
-		return ""
+		// Right after a successful diagnostics login this usually means the guest reset.
+		return "\n--- agent restarted by hand ---\n(could not log in over SSH again: " + err.Error() + ")"
 	}
 	defer c.Close()
 	root := "launchctl bootstrap system " + guestmacos.LaunchDaemonPath + " 2>&1; " +
