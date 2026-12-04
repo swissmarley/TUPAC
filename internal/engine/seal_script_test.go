@@ -28,6 +28,9 @@ func TestSealScriptsParse(t *testing.T) {
 			t.Fatalf("%s: sh -n: %v: %s", name, err, out)
 		}
 	}
+	if !strings.Contains(sealPrepareScript(), "launchctl enable system/com.apple.screensharing") {
+		t.Fatal("the prepare script does not turn Screen Sharing on (tupac sandbox vnc needs it)")
+	}
 }
 
 // bootAgent answers Info with a boot time the test can change, or not at all.

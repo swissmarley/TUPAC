@@ -102,8 +102,8 @@ tupac sandbox vnc sbx-…                           # macOS guests: opens Screen
 ```
 
 Both are WebSockets (`/port-forward/ws?port=`, `/vnc/ws`, subprotocol `binary` for noVNC).
-VNC connects to the guest's own Screen Sharing service (port 5900), which the seal step must
-enable.
+VNC connects to the guest's own Screen Sharing service (port 5900), which `tupac image seal`
+turns on; log in with a macOS account of the guest (`admin`/`admin` on the base images).
 
 ## Tailscale (`[tailscale] mode`)
 
