@@ -9,6 +9,7 @@ import (
 
 	"github.com/swissmarley/tupac/internal/driver"
 	"github.com/swissmarley/tupac/internal/ids"
+	"github.com/swissmarley/tupac/internal/image"
 	"github.com/swissmarley/tupac/internal/sandbox"
 	"github.com/swissmarley/tupac/internal/storage"
 )
@@ -114,13 +115,12 @@ func (e *Engine) Snapshot(ctx context.Context, idOrName string, opt SnapshotOpti
 			return nil, finish(err)
 		}
 	}
-	if sb.Spec.OS == sandbox.MacOS {
-		// Memory state is bound to the machine identifier: keep it for restore-in-place.
-		mid := filepath.Join(e.Storage.Layout.Sandbox(sb.ID), "machine-id.bin")
-		if _, err := os.Stat(mid); err == nil {
-			if _, err := e.Storage.Clone(mid, filepath.Join(snapDir, "machine-id.bin")); err != nil {
-				return nil, finish(err)
-			}
+	// Memory state is bound to the machine identifier (macOS and Linux guests): keep it for
+	// restore-in-place.
+	mid := filepath.Join(e.Storage.Layout.Sandbox(sb.ID), image.MachineIDFile)
+	if _, err := os.Stat(mid); err == nil {
+		if _, err := e.Storage.Clone(mid, filepath.Join(snapDir, image.MachineIDFile)); err != nil {
+			return nil, finish(err)
 		}
 	}
 	if opt.IncludeMemory {

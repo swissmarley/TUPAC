@@ -33,6 +33,9 @@ public struct VMSpec: Codable {
         public var initrd: String?
         public var cmdline: String
         public var rosetta: Bool?
+        /// File holding a VZGenericMachineIdentifier.dataRepresentation; created on first boot.
+        /// A saved state restores only with the identifier it was saved with.
+        public var machineIdentifier: String?
     }
 
     public struct MacOSBoot: Codable {
