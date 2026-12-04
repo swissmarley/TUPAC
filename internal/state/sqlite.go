@@ -387,7 +387,7 @@ func (s *SQLiteStore) SetForeign(n int, _ time.Time) error {
 	return s.SetKV("foreign_macos_vms", strconv.Itoa(n))
 }
 
-// ImportFileStore migrates Phase 2 JSON state (sandboxes + leases) into an empty database
+// ImportFileStore migrates legacy JSON state (sandboxes + leases) into an empty database
 // and renames the old directory. It returns the number of sandboxes imported.
 func (s *SQLiteStore) ImportFileStore(dir string) (int, error) {
 	sbDir := filepath.Join(dir, "sandboxes")

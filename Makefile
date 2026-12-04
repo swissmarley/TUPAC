@@ -41,11 +41,17 @@ sign:
 	codesign --sign - --force --entitlements swift/Entitlements/tupac-vmm.entitlements $(BIN)/tupac-vmm
 	codesign -d --entitlements - $(BIN)/tupac-vmm | grep -q com.apple.security.virtualization
 
-## install: copy binaries to $(PREFIX)/bin and agents to $(PREFIX)/libexec/tupac
-install: build
+## install: copy the built binaries to $(PREFIX)/bin and the agents to $(PREFIX)/libexec/tupac.
+## Build first as your own user (`make build && sudo make install`), so that sudo never builds.
+INSTALL_BINS   := tupac tupacd tupac-vmm
+INSTALL_AGENTS := tupac-agent-linux-arm64 tupac-agent-darwin-arm64
+install:
+	@for f in $(INSTALL_BINS) $(INSTALL_AGENTS); do \
+		test -x $(BIN)/$$f || { echo "$(BIN)/$$f is missing: run 'make build' first (without sudo)"; exit 1; }; \
+	done
 	install -d $(PREFIX)/bin $(PREFIX)/libexec/tupac
-	install -m 0755 $(BIN)/tupac $(BIN)/tupac-vmm $(PREFIX)/bin/
-	install -m 0755 $(BIN)/tupac-agent-linux-arm64 $(BIN)/tupac-agent-darwin-arm64 $(PREFIX)/libexec/tupac/
+	install -m 0755 $(addprefix $(BIN)/,$(INSTALL_BINS)) $(PREFIX)/bin/
+	install -m 0755 $(addprefix $(BIN)/,$(INSTALL_AGENTS)) $(PREFIX)/libexec/tupac/
 
 test:
 	$(GO) test ./...

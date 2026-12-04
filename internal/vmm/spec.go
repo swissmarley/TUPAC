@@ -82,8 +82,8 @@ type Display struct {
 // Network modes.
 const (
 	NetNone       = "none"       // no NIC
-	NetNAT        = "nat"        // VZNATNetworkDeviceAttachment (trusted fast path, Phase 2 default)
-	NetFileHandle = "filehandle" // frames relayed to the TUPAC netstack (Phase 4)
+	NetNAT        = "nat"        // VZNATNetworkDeviceAttachment (network.mode = "nat": no policy)
+	NetFileHandle = "filehandle" // frames relayed to the TUPAC netstack (default)
 )
 
 // Network configures the guest NIC.

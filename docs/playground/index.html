@@ -1,0 +1,1778 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TUPAC Architecture Playground</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Interactive explainer of the TUPAC architecture: request flows, sandbox lifecycle, admission control, egress policy, storage, crash recovery and cluster placement.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&display=swap">
+<style>
+/* VOICE work: a technical explainer for the engineers who run or extend TUPAC
+   IDEA a newspaper graphics-desk explainer of one Mac, drawn as a schematic you can run
+   PICTURE the system map: components as stations, process boundaries as colour fields, a token travelling each request's route
+   COLOUR pale pink ground #ffe3dc, ink #1a1817, teal #0b6a73 for routes and allowed traffic, claret #990f3d for refusals; night #1c1512
+   TYPE Libre Franklin 800 for titles and figures + Libre Franklin 400/600 for text; ui-monospace for wire names
+   LAYOUT laptop: title and key figures over a full-width map, step list beside it on wide screens; phone: title, map, current step, steps */
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#ffe3dc,#1c1512);
+  --surface:light-dark(#fff1eb,#261c18);
+  --ink:light-dark(#1a1817,#f6ece7);
+  --muted:light-dark(#5b514d,#bcafa9);
+  --rule:light-dark(#dcb3a7,#4d3d36);
+  --teal:light-dark(#0b6a73,#5cc3cc);
+  --teal-wash:light-dark(#cde5e2,#183b3e);
+  --claret:light-dark(#990f3d,#ff86a3);
+  --claret-wash:light-dark(#f6c9d1,#4c1d2a);
+  --z1:light-dark(#fbd2c6,#271d19);
+  --z2:light-dark(#f4c3b6,#30241f);
+  --z3:light-dark(#eab1a3,#3b2c26);
+  --n1:light-dark(#f8c6b8,#3a2a24);
+  --n2:light-dark(#efb2a2,#4a352d);
+  --n3:light-dark(#e39e8d,#5d4238);
+  --node:light-dark(#fff8f5,#130d0b);
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:"Libre Franklin","Franklin Gothic Medium","Helvetica Neue",Arial,system-ui,sans-serif;
+}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans);overflow-x:clip;-webkit-text-size-adjust:100%}
+.band{padding-block:clamp(32px,4.5vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.band+.band{border-top:1px solid var(--rule)}
+.wrap{max-width:1240px;margin-inline:auto}
+h1,h2,h3{margin:0;font-weight:800;letter-spacing:-.02em;line-height:1.05}
+h1{font-size:clamp(36px,5.2vw,52px)}
+h2{font-size:clamp(26px,3.2vw,32px);max-width:26ch}
+h3{font-size:16px;letter-spacing:0;line-height:1.3}
+p{margin:0}
+a{color:inherit;text-decoration-thickness:1px;text-underline-offset:3px}
+code,pre{font-family:var(--mono)}
+code{font-size:.875em;overflow-wrap:anywhere}
+pre{margin:10px 0 0;font-size:14px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.muted{color:var(--muted)}
+.small{font-size:14px}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+
+/* opener: title, key figures and the system map in one band */
+[hidden]{display:none!important}
+.band.top{padding-top:clamp(20px,2.5vw,36px)}
+.opener{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"toc" "intro" "flows" "figs";column-gap:56px}
+.toc{grid-area:toc;display:flex;gap:4px 20px;overflow-x:auto;white-space:nowrap;font-size:14px;padding-bottom:10px;margin-bottom:clamp(18px,2.4vw,30px);border-bottom:1px solid var(--rule);scrollbar-width:thin}
+.toc a{flex:none;text-decoration:none;padding-block:8px}
+.toc a:hover{text-decoration:underline}
+.intro{grid-area:intro;align-self:end}
+.lede{margin-top:14px;max-width:64ch}
+.figs{grid-area:figs;align-self:end;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 28px;margin:32px 0 0}
+.figs div{border-top:2px solid var(--ink);padding-top:8px}
+.figs dt{font-size:32px;font-weight:800;letter-spacing:-.02em;line-height:1.05;white-space:nowrap}
+.figs dd{margin:4px 0 0;font-size:14px;color:var(--muted)}
+@media(min-width:900px){
+  .opener{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);grid-template-areas:"toc toc" "intro figs" "flows flows"}
+  .figs{margin-top:0}
+}
+
+/* controls */
+.tab,.btn{font:600 14px/1.2 var(--sans);color:var(--ink);background:transparent;border:1px solid var(--ink);border-radius:4px;padding:11px 14px;min-height:44px;cursor:pointer}
+.tab:hover,.btn:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.tab[aria-selected=true],.tab[aria-selected=true]:hover{background:var(--ink);color:var(--bg)}
+.btn.primary{background:var(--teal);border-color:var(--teal);color:var(--bg)}
+.btn.primary:hover{background:color-mix(in srgb,var(--teal) 85%,var(--ink))}
+.btn:active,.tab:active{transform:translateY(1px)}
+.btn:disabled{opacity:.45;cursor:default;transform:none}
+.btn.sm{min-height:36px;padding:7px 11px}
+@media(pointer:coarse){.btn.sm{min-height:44px}}
+.seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--ink);border-radius:4px;overflow:hidden}
+.seg button{font:600 14px/1.2 var(--sans);color:var(--ink);background:transparent;border:0;border-right:1px solid var(--ink);padding:11px 14px;min-height:42px;cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.lbl{display:block;font-size:14px;font-weight:600;margin-bottom:6px}
+select,input[type=text],input[type=number],textarea{font:16px/1.3 var(--sans);color:var(--ink);background:var(--node);border:1px solid var(--muted);border-radius:4px;padding:9px 10px;min-height:44px;width:100%}
+textarea{font-family:var(--mono);resize:vertical;min-height:92px}
+.check{display:flex;gap:10px;align-items:center;font-size:14px;min-height:44px;cursor:pointer}
+.check input{width:20px;height:20px;accent-color:var(--teal);flex:none;margin:0}
+.panel{background:var(--surface);border:1px solid var(--rule);border-radius:6px;padding:clamp(14px,2vw,20px)}
+.head{display:grid;gap:12px;margin-bottom:clamp(20px,3vw,32px)}
+@media(min-width:900px){.head{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:56px;align-items:end}}
+.head p{max-width:66ch}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}
+.tag{display:inline-block;font-size:14px;font-weight:600;padding:2px 8px;border-radius:3px;white-space:nowrap;background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.tag.ok{background:var(--teal-wash);color:var(--ink)}
+.tag.no{background:var(--claret-wash);color:var(--ink)}
+.mark{font-weight:800;font-variant-emoji:text}
+.mark.ok{color:var(--teal)}
+.mark.no{color:var(--claret)}
+.mark.off{color:var(--muted)}
+
+/* system map */
+.flows{grid-area:flows;margin-top:clamp(24px,3vw,36px);display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"tabs" "map" "legend" "now" "player" "steps";gap:12px 20px;align-items:start}
+.tabs{grid-area:tabs;display:flex;gap:6px;overflow-x:auto;scrollbar-width:thin;padding-bottom:2px}
+.tabs .tab{flex:none}
+.player{grid-area:player;display:flex;gap:6px}
+.mapfig{grid-area:map}
+.legend{grid-area:legend}
+.now{grid-area:now}
+.steps{grid-area:steps}
+@media(min-width:700px){.flows{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"tabs tabs" "map map" "legend legend" "now player" "steps steps"}}
+@media(min-width:1260px){.flows{grid-template-columns:minmax(0,1fr) 320px;grid-template-areas:"tabs player" "map steps"}.player{justify-self:end}.now{display:none!important}}
+.fig{position:relative}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.mapfig{height:440px}
+.map text{font-family:var(--sans);text-anchor:middle;fill:var(--ink)}
+.map .zone{stroke:none}
+.map .zone.z0{fill:none;stroke:var(--rule);stroke-dasharray:5 5}
+.map .zone.z1{fill:var(--z1)}
+.map .zone.z2{fill:var(--z2)}
+.map .zone.z3{fill:var(--z3)}
+.map .zl{font-size:14px;font-weight:600;text-anchor:start}
+.map .edge{stroke:var(--rule);stroke-width:1.5}
+.map .edge.inflow{stroke:color-mix(in srgb,var(--teal) 50%,transparent);stroke-width:2.5}
+.map .route{fill:none;stroke:var(--teal);stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+.map .route.deny{stroke:var(--claret)}
+.map .node rect{fill:var(--node);stroke:var(--ink);stroke-width:1}
+.map.narrow .node.z1 rect{fill:var(--n1)}
+.map.narrow .node.z2 rect{fill:var(--n2)}
+.map.narrow .node.z3 rect{fill:var(--n3)}
+.map .node .nt{font-weight:600}
+.map .node .ns{font-size:13px;fill:var(--muted)}
+.map .node.dim rect{stroke:var(--rule)}
+.map .node.dim text{fill:var(--muted)}
+.map .node.on rect{stroke:var(--teal);stroke-width:3}
+.map .node.on.deny rect{stroke:var(--claret)}
+.map .token{fill:var(--teal);stroke:var(--bg);stroke-width:2.5}
+.map .token.deny{fill:var(--claret)}
+.map .ring{fill:none;stroke:var(--teal);stroke-width:2.5}
+.map .ring.deny{stroke:var(--claret)}
+.now{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;align-self:center;font-size:14px}
+.now b{font-weight:800}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;list-style:none;padding:0;margin:0;font-size:14px}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:6px;border:1px solid var(--ink)}
+.steps{list-style:none;margin:0;padding:0}
+.steps li{break-inside:avoid}
+@media(min-width:700px) and (max-width:1259px){.steps{columns:2;column-gap:24px}}
+.step{display:grid;grid-template-columns:26px minmax(0,1fr);gap:8px;width:100%;text-align:left;font:inherit;color:inherit;background:transparent;border:0;border-top:1px solid var(--rule);padding:9px 8px;cursor:pointer;min-height:44px}
+.step:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.step .sn{font-weight:800;font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
+.step .sr{font-size:14px;font-weight:600}
+.step code{display:block;margin-top:4px;font-size:14px}
+.step .sd{display:block;margin-top:6px;font-size:14px}
+.step.cur{background:var(--teal-wash)}
+.step.cur .sn{color:var(--ink)}
+.step.cur.deny{background:var(--claret-wash)}
+
+/* lifecycle */
+.lcgrid{display:grid;gap:20px}
+@media(min-width:900px){.lcgrid{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}}
+.states{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.fa{grid-column:2/5;grid-row:1/4;background:var(--z2);border-radius:10px}
+.fb{grid-column:3/5;grid-row:1/4;background:var(--z3);border-radius:8px;margin:6px 6px 6px 0}
+.fla{grid-column:2;grid-row:3}
+.flb{grid-column:3/5;grid-row:3}
+.fla,.flb{font-size:14px;font-weight:600;padding:0 14px 14px;align-self:end;z-index:1;line-height:1.3}
+.st{grid-column:var(--c);grid-row:var(--r);margin:14px;display:flex;align-items:center;justify-content:center;min-height:44px;padding:8px 10px;border:1px solid var(--ink);border-radius:999px;background:var(--node);font-size:14px;font-weight:600;text-align:center;z-index:1;transition:background .25s,color .25s,border-color .25s}
+.st.next{border:2px solid var(--teal);background:var(--teal-wash)}
+.st.cur{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+@media(max-width:640px){
+  .states{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .st{grid-column:var(--pc);grid-row:var(--pr)}
+  .fa{grid-column:1/3;grid-row:2/7}
+  .fb{grid-column:1/3;grid-row:3/6;margin:6px}
+  .flb{grid-column:1/3;grid-row:5}
+  .fla{grid-column:1/3;grid-row:6}
+}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.lcstate{font-size:32px;font-weight:800;letter-spacing:-.02em;line-height:1.05}
+.facts{list-style:none;margin:12px 0 0;padding:0;font-size:14px}
+.facts li{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--rule)}
+.facts li b{font-weight:600;text-align:right}
+.log{list-style:none;margin:14px 0 0;padding:0;font:14px/1.5 var(--mono);max-height:260px;overflow:auto}
+.log li{padding:3px 0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:12px}
+.log .t{color:var(--muted)}
+.log .err{color:var(--claret)}
+.log .cmd{font-weight:600}
+
+/* admission */
+.adgrid{display:grid;gap:20px}
+@media(min-width:980px){.adgrid{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start}}
+.meter{margin-top:20px}
+.mh{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;font-size:14px;margin-bottom:6px}
+.mh b{font-weight:600}
+.track{position:relative;height:40px;border:1px solid var(--ink);border-radius:3px;background:var(--node);overflow:hidden}
+.sg{position:absolute;top:0;bottom:0;display:flex;align-items:center;padding-left:6px;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;border-right:2px solid var(--node)}
+.sg.run{background:var(--teal);color:var(--bg)}
+.sg.req{background:repeating-linear-gradient(135deg,var(--teal) 0 3px,transparent 3px 8px);color:var(--ink);border:2px dashed var(--teal)}
+.sg.req.over{background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 8px);border-color:var(--claret)}
+.sg.res{background:repeating-linear-gradient(45deg,var(--rule) 0 2px,transparent 2px 7px);color:var(--muted);border:0;justify-content:flex-end;padding-right:6px}
+.sg.tight span{visibility:hidden}
+.bline{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--ink)}
+.scale{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}
+.slots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.slot{border:1px solid var(--ink);border-radius:4px;padding:8px 10px;min-height:58px;font-size:14px;background:var(--node)}
+.slot small{display:block;color:var(--muted);font-size:13px}
+.slot b{font-weight:600}
+.slot.used{background:var(--teal);color:var(--bg);border-color:var(--teal)}
+.slot.used small{color:inherit;opacity:.85}
+.slot.foreign{background:repeating-linear-gradient(135deg,var(--claret-wash) 0 6px,var(--node) 6px 12px);border-color:var(--claret)}
+.slot.ghost{border:2px dashed var(--teal)}
+.sblist{list-style:none;margin:20px 0 0;padding:0}
+.sbrow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:8px 0;border-top:1px solid var(--rule);font-size:14px}
+.sbrow .sba{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}
+@media(min-width:560px){.sbrow{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.sbrow .sba{grid-column:auto}}
+.badge{font-size:14px;font-weight:600;white-space:nowrap}
+.badge::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--muted);vertical-align:0}
+.badge.running::before{background:var(--teal)}
+.badge.queued::before{background:var(--claret)}
+.qlist{list-style:none;margin:8px 0 0;padding:0;font-size:14px}
+.qlist li{padding:6px 0;border-top:1px solid var(--rule);display:flex;justify-content:space-between;gap:12px}
+.adlog{list-style:none;margin:10px 0 0;padding:0;font:14px/1.5 var(--mono)}
+.adlog li{padding:2px 0}
+.adlog .err{color:var(--claret)}
+.formgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.trail{list-style:none;margin:14px 0 0;padding:0}
+.trail li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;padding:8px 0;border-top:1px solid var(--rule);font-size:14px}
+.trail .tn{font-weight:600}
+.trail .td{display:block;color:var(--muted)}
+.trail li.skip .tn{color:var(--muted);font-weight:400}
+.verdict{margin-top:14px;padding:14px;border-radius:4px;border:2px solid var(--teal);background:var(--teal-wash)}
+.verdict.no{border-color:var(--claret);background:var(--claret-wash)}
+.verdict .vh{font-size:16px;font-weight:800}
+
+/* egress */
+.eggrid{display:grid;gap:20px}
+@media(min-width:980px){.eggrid{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);align-items:start}}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.gates{list-style:none;margin:0;padding:0;counter-reset:g}
+.gates li{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:6px 10px;align-items:start;padding:10px 0;border-top:1px solid var(--rule);font-size:14px}
+.gates .gn{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;border:1px solid var(--ink);font-weight:800;font-variant-numeric:tabular-nums}
+.gates .gt{font-weight:600}
+.gates .gd{display:block;color:var(--muted)}
+.gates li.off .gt,.gates li.off .gn{color:var(--muted);border-color:var(--rule)}
+.gates li.allow .gn{background:var(--teal);border-color:var(--teal);color:var(--bg)}
+.gates li.deny .gn{background:var(--claret);border-color:var(--claret);color:var(--bg)}
+.egv{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:baseline;padding:14px;border-radius:4px;margin-bottom:14px;border:2px solid var(--teal);background:var(--teal-wash)}
+.egv.no{border-color:var(--claret);background:var(--claret-wash)}
+.egv .big{font-size:32px;font-weight:800;letter-spacing:-.02em;line-height:1}
+.dnsline{font-size:14px;margin:0 0 12px}
+.errbox{padding:12px 14px;border:2px solid var(--claret);border-radius:4px;background:var(--claret-wash);font-size:14px}
+
+/* storage */
+.cowgrid{display:grid;gap:20px}
+@media(min-width:980px){.cowgrid{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);align-items:start}}
+.cowrow{display:grid;grid-template-columns:minmax(90px,170px) minmax(0,1fr);gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--rule)}
+.cowrow .cl{font-size:14px;font-weight:600}
+.cowrow .cl small{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.cells{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px}
+.cell{aspect-ratio:1;border-radius:2px;border:1px solid transparent}
+.o-image{background:var(--n2)}
+.o-dev{background:var(--teal)}
+.o-ci{background:var(--claret)}
+.o-fork{background:var(--ink)}
+.cell.same{outline:2px solid var(--ink);outline-offset:1px}
+.cowkey{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:14px}
+.cowkey i{display:inline-block;width:14px;height:14px;border-radius:2px;margin-right:6px;vertical-align:-2px}
+.cmp{margin-top:16px;display:grid;gap:8px}
+.cmp div{display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) max-content;gap:10px;align-items:center;font-size:14px}
+.cmp span.b{height:18px;border-radius:2px;background:var(--teal)}
+.cmp span.b.full{background:var(--rule)}
+.cmp b{font-variant-numeric:tabular-nums}
+
+/* recovery */
+.recgrid{display:grid;gap:20px}
+@media(min-width:980px){.recgrid{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);align-items:start}}
+.scen{display:grid;gap:6px}
+.scen button{text-align:left;font:600 14px/1.3 var(--sans);color:var(--ink);background:transparent;border:1px solid var(--rule);border-radius:4px;padding:10px 12px;min-height:44px;cursor:pointer}
+.scen button:hover{border-color:var(--ink)}
+.scen button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.rec{list-style:none;margin:0;padding:0;font-size:14px}
+.rec>li{padding:10px 12px;border-top:1px solid var(--rule)}
+.rec .rc{font-weight:600}
+.rec .ro{display:block;color:var(--muted)}
+.rec ul{list-style:none;margin:8px 0 0;padding:0 0 0 16px;border-left:2px solid var(--rule)}
+.rec ul li{padding:6px 10px}
+.rec li.hit{background:var(--teal-wash)}
+.rec li.hit>.ro{color:var(--ink)}
+.rec ul li.hit{background:var(--teal);color:var(--bg);border-radius:3px}
+.rec ul li.hit .ro{color:inherit}
+.rec .then{display:block;margin-top:8px;color:var(--muted)}
+.rech{font-size:14px;font-weight:600;margin:16px 0 4px}
+.outcome{margin-top:16px;padding:14px;border-left:4px solid var(--teal);background:var(--surface)}
+
+/* cluster */
+.nodes{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.nodecard h3{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.nodecard h3 small{font-weight:400;color:var(--muted);font-size:14px}
+.nodecard .fields{margin-top:10px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.nodecard.win{border:2px solid var(--teal);background:var(--teal-wash)}
+.clgrid{display:grid;gap:20px;margin-top:20px}
+@media(min-width:980px){.clgrid{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);align-items:start}}
+.rank{list-style:none;margin:0;padding:0}
+.rank li{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:4px 12px;padding:10px 0;border-top:1px solid var(--rule);font-size:14px}
+.rank .why{grid-column:1/-1;color:var(--muted)}
+.rank .score{font-weight:800;font-variant-numeric:tabular-nums}
+.rank li.win{background:var(--teal-wash);padding-inline:10px}
+
+/* trust, tables, footer */
+.zones{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.zcard{border-top:2px solid var(--ink);padding-top:12px}
+.zcard p{font-size:14px;margin-top:6px}
+.zcard ul{margin:10px 0 0;padding-left:18px;font-size:14px}
+.zcard li{margin:4px 0}
+.zdepth{display:flex;gap:4px;margin-bottom:10px}
+.zdepth i{width:22px;height:14px;border-radius:2px;border:1px solid var(--ink);background:transparent}
+.zdepth i.f{background:var(--ink)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:10px 12px 10px 0;border-top:1px solid var(--rule)}
+th{font-weight:600;border-top:2px solid var(--ink)}
+td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
+.refgrid{display:grid;gap:28px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.refgrid h3{margin-bottom:8px}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-top:1px solid var(--rule)}.stack td{border:0;padding:3px 0}.stack td::before{content:attr(data-l);display:block;font-size:13px;color:var(--muted)}}
+.foot{font-size:14px;color:var(--muted);border-top:1px solid var(--rule)}
+.foot p+p{margin-top:6px}
+</style>
+</head>
+<body>
+
+<main>
+<div class="band top" id="top">
+  <div class="wrap opener">
+    <nav class="toc" aria-label="Sections">
+      <a href="#flows">Request flows</a>
+      <a href="#lifecycle">Lifecycle</a>
+      <a href="#admission">Admission</a>
+      <a href="#egress">Egress policy</a>
+      <a href="#storage">Storage</a>
+      <a href="#recovery">Recovery</a>
+      <a href="#cluster">Cluster</a>
+      <a href="#trust">Trust boundaries</a>
+      <a href="#decisions">Decisions</a>
+      <a href="#reference">Reference</a>
+    </nav>
+    <header class="intro">
+      <h1>How TUPAC works</h1>
+      <p class="lede">TUPAC turns a Mac into a private cloud with three programs: <b>tupacd</b>, a Go daemon that serves the API and makes every decision; <b>tupac-vmm</b>, one small Swift process per virtual machine; and <b>tupac-agent</b>, which answers inside every guest. Follow a request across the Mac below; the simulators further down apply the same rules as the code, with its messages.</p>
+    </header>
+    <dl class="figs">
+      <div><dt>1</dt><dd>process per VM: a crash or a daemon restart stops nothing else</dd></div>
+      <div><dt>2</dt><dd>macOS VMs at a time on each Mac, Apple's limit</dd></div>
+      <div><dt>0</dt><dd>host ports opened per sandbox or preview</dd></div>
+      <div><dt>12.5 GiB</dt><dd>for guests on a 16 GB Mac, after the host reserve</dd></div>
+    </dl>
+    <section class="flows" id="flows" aria-label="Request flows">
+      <div class="tabs" role="tablist" aria-label="Request to follow" id="flowTabs"></div>
+      <div class="player">
+        <button type="button" class="btn" id="fBack">Back</button>
+        <button type="button" class="btn primary" id="fPlay">Play</button>
+        <button type="button" class="btn" id="fNext">Next</button>
+      </div>
+      <div class="fig mapfig" id="mapFig"><svg class="map" id="map" role="img" aria-label="System map of TUPAC"></svg></div>
+      <ul class="legend" id="mapLegend" hidden>
+        <li><i style="background:var(--n1)"></i>tupacd</li>
+        <li><i style="background:var(--n2)"></i>tupac-vmm</li>
+        <li><i style="background:var(--n3)"></i>guest VM</li>
+        <li><i style="background:var(--node)"></i>outside: clients, disk, internet</li>
+      </ul>
+      <p class="now" id="flowNow" aria-live="polite"></p>
+      <ol class="steps" id="flowSteps"></ol>
+    </section>
+  </div>
+</div>
+
+<section class="band" id="lifecycle">
+  <div class="wrap">
+    <div class="head">
+      <h2>A sandbox moves through twelve states, and only some of them cost anything</h2>
+      <p>The engine allows a fixed set of moves and refuses any other with <code>409 state/invalid-transition</code>. Cost follows the state: the six states in the outer field hold memory, vCPUs and, for macOS, one of the two slots; the four inside also have a running tupac-vmm. Each change is stored in SQLite before it is acted on and published as a <code>sandbox.&lt;state&gt;</code> event.</p>
+    </div>
+    <div class="lcgrid">
+      <div class="panel">
+        <div class="states" id="lcStates"></div>
+        <div class="acts" id="lcActs"></div>
+        <label class="check"><input type="checkbox" id="lcMid"> Wake with a different machine identifier</label>
+        <p class="small muted" style="margin-top:6px">Filled: the state dev is in. Outlined in teal: the moves the engine allows from it; any other is refused with 409.</p>
+      </div>
+      <div class="panel">
+        <p class="small muted">Sandbox <b>dev</b> is now</p>
+        <p class="lcstate" id="lcName">running</p>
+        <ul class="facts" id="lcFacts"></ul>
+        <ol class="log" id="lcLog" aria-live="polite"></ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="admission">
+  <div class="wrap">
+    <div class="head">
+      <h2>Admission runs a fixed sequence of checks, and the first refusal answers</h2>
+      <p>Every create, start and wake passes the same checks, in this order, before any work begins. A refusal comes back at once as RFC 9457 <code>problem+json</code> with a type clients can branch on; with <code>--queue</code>, a capacity refusal parks a new sandbox instead. The host opens the way a 16 GB Mac mini often looks: two macOS VMs and a Linux dev box running.</p>
+    </div>
+    <div class="panel fields" style="margin-bottom:20px">
+      <label><span class="lbl">Host</span><select id="adHost"></select></label>
+      <label><span class="lbl">macOS VMs of other apps</span><select id="adForeign"><option value="0">none</option><option value="1">1 (Tart, UTM…)</option><option value="2">2</option></select></label>
+      <label><span class="lbl">Free on the storage volume</span><select id="adDisk"><option value="180">180 GiB</option><option value="40">40 GiB</option><option value="25.5">25.5 GiB</option></select></label>
+      <div><label class="check"><input type="checkbox" id="adPressure"> Memory pressure critical</label><label class="check"><input type="checkbox" id="adFrozen"> Kill switch engaged</label></div>
+    </div>
+    <div class="adgrid">
+      <div>
+        <div class="meter" style="margin-top:0">
+          <div class="mh"><b>Memory</b><span id="adMemTxt"></span></div>
+          <div class="track" id="adMem"></div>
+          <div class="scale"><span>0</span><span id="adMemMax"></span></div>
+        </div>
+        <div class="meter">
+          <div class="mh"><b>vCPUs</b><span id="adCpuTxt"></span></div>
+          <div class="track" id="adCpu"></div>
+          <div class="scale"><span>0</span><span id="adCpuMax"></span></div>
+        </div>
+        <div class="meter">
+          <div class="mh"><b>macOS slots</b><span id="adSlotTxt"></span></div>
+          <div class="slots" id="adSlots"></div>
+        </div>
+        <ul class="sblist" id="adList"></ul>
+        <div id="adQueueBox"></div>
+        <p class="lbl" style="margin-top:18px">Recent</p>
+        <ul class="adlog" id="adLog" aria-live="polite"></ul>
+      </div>
+      <div class="panel">
+        <h3>New sandbox</h3>
+        <div class="formgrid" style="margin-top:12px">
+          <div style="grid-column:1/-1"><span class="lbl">Operating system</span><div class="seg" id="adOs"><button type="button" data-os="macos" aria-pressed="true">macOS</button><button type="button" data-os="linux" aria-pressed="false">Linux</button></div></div>
+          <label><span class="lbl">vCPUs</span><select id="adFCpu"><option>1</option><option>2</option><option selected>4</option><option>6</option><option>8</option><option>12</option><option>16</option></select></label>
+          <label><span class="lbl">Memory</span><select id="adFMem"><option value="0.5">512 MiB</option><option value="1">1 GiB</option><option value="2">2 GiB</option><option value="4" selected>4 GiB</option><option value="6">6 GiB</option><option value="8">8 GiB</option><option value="12">12 GiB</option></select></label>
+          <label><span class="lbl">Priority</span><select id="adPri"><option value="0">0 (default)</option><option value="10">10</option><option value="50">50</option></select></label>
+          <div style="align-self:end"><label class="check"><input type="checkbox" id="adQ"> Queue if full</label></div>
+        </div>
+        <button type="button" class="btn primary" id="adCreate" style="margin-top:14px;width:100%">Create</button>
+        <p class="small muted" style="margin-top:14px">What admission decides right now:</p>
+        <ol class="trail" id="adTrail"></ol>
+        <div id="adVerdict"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="egress">
+  <div class="wrap">
+    <div class="head">
+      <h2>Every outbound connection is decided on its own, in eight gates</h2>
+      <p>A guest reaches the network only through its sandbox's own gVisor stack inside tupacd. Each new connection meets this policy there; if it passes, tupacd opens a connection of its own and copies bytes both ways. Rules apply live, so editing them below updates the decision. Addresses are examples.</p>
+    </div>
+    <div class="eggrid">
+      <div class="panel">
+        <span class="lbl">Network profile</span>
+        <div class="seg" id="egProf"><button type="button" data-p="internet-only" aria-pressed="true">internet-only</button><button type="button" data-p="bridge" aria-pressed="false">bridge</button><button type="button" data-p="isolated" aria-pressed="false">isolated</button></div>
+        <p class="small muted" style="margin-top:8px" id="egProfTxt"></p>
+        <div style="margin-top:16px"><span class="lbl">Rule sets</span><div class="chips" id="egSets"></div></div>
+        <label style="display:block;margin-top:14px"><span class="lbl">Allow rules, one per line</span><textarea id="egAllow" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></label>
+        <label style="display:block;margin-top:12px"><span class="lbl">Deny rules (they win over allow rules)</span><textarea id="egDeny" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></label>
+        <p class="small muted" style="margin-top:8px">A rule is a CIDR, an IP, a domain or <code>*.domain</code> (subdomains only), optionally with <code>:port</code>; IPv6 with a port is written <code>[2001:db8::1]:443</code>.</p>
+      </div>
+      <div class="panel">
+        <span class="lbl">The guest connects to</span>
+        <div class="chips" id="egDests"></div>
+        <div class="fields" style="margin-top:14px">
+          <label><span class="lbl">Address</span><input type="text" id="egIp" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
+          <label><span class="lbl">Port</span><input type="number" id="egPort" min="1" max="65535"></label>
+          <label><span class="lbl">Name it was resolved from</span><input type="text" id="egName" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="none"></label>
+        </div>
+        <div id="egOut" style="margin-top:16px" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="storage">
+  <div class="wrap">
+    <div class="head">
+      <h2>Disks are APFS clones, so a sandbox, a snapshot or a fork costs nothing until it writes</h2>
+      <p>Creating a sandbox clones the image disk with <code>clonefile(2)</code>: both files share every block, and APFS copies a block only when one side writes it. A snapshot is a clone taken while the VM is paused; a fork is a new sandbox cloned from a snapshot. One square is one GiB of a 16 GiB disk; point at a square to see everywhere the same block is used.</p>
+    </div>
+    <div class="cowgrid">
+      <div>
+        <div id="cowRows"></div>
+        <div class="cowkey"><span><i class="o-image"></i>image blocks</span><span><i class="o-dev"></i>written by dev</span><span><i class="o-ci"></i>written by ci</span><span><i class="o-fork"></i>written by fork-1</span></div>
+      </div>
+      <div class="panel">
+        <div class="acts" style="margin-top:0" id="cowActs">
+          <button type="button" class="btn" data-a="dev">dev writes 3 GiB</button>
+          <button type="button" class="btn" data-a="ci">ci writes 2 GiB</button>
+          <button type="button" class="btn" data-a="snap">Snapshot dev</button>
+          <button type="button" class="btn" data-a="fork">Fork the snapshot</button>
+          <button type="button" class="btn" data-a="fw">fork-1 writes 2 GiB</button>
+          <button type="button" class="btn" data-a="reset">Reset</button>
+        </div>
+        <div class="cmp" id="cowCmp"></div>
+        <p class="small muted" style="margin-top:14px">Linux root file systems are built once per image digest and size by a pure-Go ext4 writer, then cloned for every sandbox. A snapshot that also holds memory restores in place only; new sandboxes start from its disks with <code>--from-snapshot</code>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="recovery">
+  <div class="wrap">
+    <div class="head">
+      <h2>Recovery is the normal path: every two minutes, tupacd reconciles its records with reality</h2>
+      <p>Each VM lives in its own tupac-vmm process, detached from tupacd, and writes an exit file when it ends. At startup and every two minutes, tupacd compares SQLite with the processes and folders that actually exist and settles each difference the same way, whatever caused it. Pick what happened.</p>
+    </div>
+    <div class="recgrid">
+      <div>
+        <div class="scen" id="recScen"></div>
+        <div class="outcome" id="recOut" aria-live="polite"></div>
+      </div>
+      <div class="panel">
+        <p class="rech" style="margin-top:0">For each sandbox record, the first case that fits</p>
+        <ol class="rec" id="recRows"></ol>
+        <p class="rech">Then, for the whole host</p>
+        <ol class="rec" id="recAfter"></ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="cluster">
+  <div class="wrap">
+    <div class="head">
+      <h2>Across Macs, the controller sends each sandbox where it fits best, preferring a node that already has the image</h2>
+      <p>More Macs join with a one-time token. The controller places every create, then forwards the request to the chosen node's own API over mutual TLS, so exec, files and previews work the same on every node. Placement keeps the nodes that can take the sandbox now, then scores them. Change the nodes or the request.</p>
+    </div>
+    <div class="nodes" id="clNodes"></div>
+    <div class="clgrid">
+      <div class="panel">
+        <h3>Request</h3>
+        <div class="fields" style="margin-top:12px">
+          <div style="grid-column:1/-1"><span class="lbl">Operating system</span><div class="seg" id="clOs"><button type="button" data-os="macos" aria-pressed="true">macOS</button><button type="button" data-os="linux" aria-pressed="false">Linux</button></div></div>
+          <label><span class="lbl">Memory</span><select id="clMem"><option value="1">1 GiB</option><option value="2">2 GiB</option><option value="4" selected>4 GiB</option><option value="8">8 GiB</option><option value="16">16 GiB</option></select></label>
+          <label><span class="lbl">Pinned node</span><select id="clPin"><option value="">any</option><option>mini-1</option><option>mini-2</option><option>studio</option></select></label>
+        </div>
+        <label class="check"><input type="checkbox" id="clQ"> Queue if no node fits</label>
+        <p class="small muted" id="clImg" style="margin-top:6px"></p>
+      </div>
+      <div class="panel">
+        <div id="clOut" aria-live="polite"></div>
+        <p class="small muted" style="margin-top:14px">Score: +100 when the node already holds the image, +50 × its free share of the memory budget, +10 per free macOS slot for macOS, −1 per sandbox it runs. Ties stay on the controller. A node that misses heartbeats for 30 seconds is down; its sandboxes show as unknown and nothing is moved.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="trust">
+  <div class="wrap">
+    <div class="head">
+      <h2>Four boundaries, each with a guard you can name</h2>
+      <p>TUPAC assumes the code in a guest is hostile and that the network might be too. These are the places where something crosses from one zone into the next, and what checks it.</p>
+    </div>
+    <div class="zones">
+      <div class="zcard">
+        <div class="zdepth" aria-hidden="true"><i class="f"></i><i></i><i></i><i></i></div>
+        <h3>Clients to tupacd</h3>
+        <p>The API listens on a Unix socket, loopback and the tailnet. Never on a public interface.</p>
+        <ul>
+          <li>Socket callers are identified by uid: the service account and root are local admins.</li>
+          <li>API keys are hashed with HMAC and limited by scopes and label selectors.</li>
+          <li>Tailnet users are mapped to scopes by their Tailscale identity.</li>
+          <li><code>0.0.0.0</code> and <code>::</code> are refused; non-loopback TCP needs TLS.</li>
+        </ul>
+      </div>
+      <div class="zcard">
+        <div class="zdepth" aria-hidden="true"><i class="f"></i><i class="f"></i><i></i><i></i></div>
+        <h3>tupacd to tupac-vmm</h3>
+        <p>One process per VM, started with a JSON spec and reached through sockets in <code>/var/tupac/run</code>.</p>
+        <ul>
+          <li>tupac-vmm is signed with the virtualization entitlement and nothing else.</li>
+          <li>The spec follows <code>vmm.schema.json</code>, shared by Go and Swift.</li>
+          <li>Exit codes say how a VM ended, so recovery never guesses.</li>
+        </ul>
+      </div>
+      <div class="zcard">
+        <div class="zdepth" aria-hidden="true"><i class="f"></i><i class="f"></i><i class="f"></i><i></i></div>
+        <h3>The virtual machine</h3>
+        <p>Virtualization.framework and the hypervisor separate guest memory and devices from the Mac.</p>
+        <ul>
+          <li>No shared folders unless a volume is asked for.</li>
+          <li>The network card is a socket into the sandbox's own netstack: no bridge, no host network.</li>
+          <li>Each sandbox is its own layer-2 island at <code>192.168.127.2</code>.</li>
+        </ul>
+      </div>
+      <div class="zcard">
+        <div class="zdepth" aria-hidden="true"><i class="f"></i><i class="f"></i><i class="f"></i><i class="f"></i></div>
+        <h3>Guest to everything else</h3>
+        <p>Whatever comes out of a guest is untrusted input.</p>
+        <ul>
+          <li>Agent replies are validated and size-limited.</li>
+          <li>Every outbound connection meets the egress policy; DNS goes through the forwarder.</li>
+          <li>The Mac's own addresses and the API are unreachable from every profile.</li>
+          <li>The kill switch cuts all egress first, then freezes or stops VMs.</li>
+        </ul>
+      </div>
+    </div>
+    <p class="small muted" style="margin-top:20px">Previews add their own gate: a private preview needs an API key with <code>sandbox:read</code>, a mapped tailnet identity, or a single-use five-minute login link that sets a host-only cookie. The internal CA can only sign names under the preview domain, loopback and Tailscale addresses. Cluster nodes talk over mutual TLS with their own CA, pinned by fingerprint in the join token.</p>
+  </div>
+</section>
+
+<section class="band" id="decisions">
+  <div class="wrap">
+    <div class="head">
+      <h2>Twelve decisions shaped the design</h2>
+      <p>From <a href="https://github.com/swissmarley/tupac/blob/main/docs/rfc/0001-architecture.md">RFC 0001</a>, which records each alternative and the reasons in full.</p>
+    </div>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Decision</th><th>Why</th><th>Instead of</th></tr></thead>
+        <tbody>
+          <tr><td data-l="Decision"><b>Go for tupacd, the CLI and the agent; Swift for tupac-vmm and TupacBar</b></td><td data-l="Why">Go has the pieces: OCI, gVisor netstack, tsnet, ACME, static cross-builds of the agent. Swift reaches new Virtualization.framework APIs first.</td><td data-l="Instead of">all Swift; Rust</td></tr>
+          <tr><td data-l="Decision"><b>One tupac-vmm process per VM</b></td><td data-l="Why">A VM crash stays local, and tupacd can restart or upgrade while VMs keep running; they are adopted afterwards.</td><td data-l="Instead of">VMs inside the daemon</td></tr>
+          <tr><td data-l="Decision"><b>Guest agent over virtio-vsock</b></td><td data-l="Why">Exec and files work even in isolated sandboxes: no network, SSH keys or guest IP discovery.</td><td data-l="Instead of">SSH; serial console</td></tr>
+          <tr><td data-l="Decision"><b>A gVisor network stack per sandbox</b></td><td data-l="Why">Per-sandbox egress policy without root or pf, identical for macOS and Linux guests.</td><td data-l="Instead of">vmnet NAT with pf anchors</td></tr>
+          <tr><td data-l="Decision"><b>APFS <code>clonefile(2)</code> for disks</b></td><td data-l="Why">Provisioning, snapshots and forks take constant time and share blocks until written.</td><td data-l="Instead of">qcow2 or overlay chains, which VZ cannot use</td></tr>
+          <tr><td data-l="Decision"><b>SQLite with desired and observed state</b></td><td data-l="Why">Nothing to operate, crash-safe, and reconciliation makes recovery the normal path.</td><td data-l="Instead of">Postgres; etcd</td></tr>
+          <tr><td data-l="Decision"><b>HTTPS preview proxy inside tupacd</b></td><td data-l="Why">No extra daemon; it dials guests through their netstack, so no host port is bound per sandbox.</td><td data-l="Instead of">a Caddy or nginx sidecar</td></tr>
+          <tr><td data-l="Decision"><b>Embedded Tailscale (tsnet)</b></td><td data-l="Why">TUPAC gets its own tailnet identity, ACL tag and per-request user identities.</td><td data-l="Instead of">port forwarding; public exposure</td></tr>
+          <tr><td data-l="Decision"><b>Unmodified OCI images with a TUPAC initramfs</b></td><td data-l="Why">Any linux/arm64 image boots; the agent is PID 1 and switches into the image's root. No systemd, fast boots.</td><td data-l="Instead of">images with an agent baked in</td></tr>
+          <tr><td data-l="Decision"><b>Foreign macOS VMs inferred from refusals</b></td><td data-l="Why">Exit code 12 from tupac-vmm marks a slot as taken by another app, so Docker Desktop's Linux VMs never count against macOS slots.</td><td data-l="Instead of">counting VZ processes</td></tr>
+          <tr><td data-l="Decision"><b>RFC 9457 errors, OpenAPI 3.1 and protobuf contracts</b></td><td data-l="Why">Every failure has a type clients can branch on; contracts are checked in CI.</td><td data-l="Instead of">ad-hoc JSON errors</td></tr>
+          <tr><td data-l="Decision"><b>The worker's own API, over mutual TLS, as the cluster data plane</b></td><td data-l="Why">Exec, files, previews and port forwards work across Macs without a second protocol.</td><td data-l="Instead of">a separate gRPC data service</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="reference">
+  <div class="wrap">
+    <div class="head">
+      <h2>Numbers and names worth knowing</h2>
+      <p>Defaults as shipped; ports and timers can be changed in <code>tupac.toml</code> (see the <a href="https://github.com/swissmarley/tupac/blob/main/docs/configuration.md">configuration reference</a>).</p>
+    </div>
+    <div class="refgrid">
+      <div>
+        <h3>tupac-vmm exit codes</h3>
+        <table><tbody>
+          <tr><td class="n">0</td><td>clean shutdown</td></tr>
+          <tr><td class="n">10</td><td>the guest failed</td></tr>
+          <tr><td class="n">11</td><td>invalid configuration</td></tr>
+          <tr><td class="n">12</td><td>VM limit reached: another app runs macOS VMs</td></tr>
+          <tr><td class="n">13</td><td>saved state could not be restored; a cold boot follows</td></tr>
+          <tr><td class="n">14</td><td>not supported on this Mac</td></tr>
+          <tr><td class="n">15</td><td>state saved: the sandbox sleeps</td></tr>
+        </tbody></table>
+      </div>
+      <div>
+        <h3>Ports and addresses</h3>
+        <table><tbody>
+          <tr><td>API</td><td><code>/var/tupac/run/tupacd.sock</code>, <code>127.0.0.1:7443</code>, tailnet <code>:7443</code></td></tr>
+          <tr><td>Previews</td><td><code>127.0.0.1:8443</code>, tailnet <code>:443</code></td></tr>
+          <tr><td>Preview DNS</td><td><code>127.0.0.1:53535</code>, tailnet <code>:53</code></td></tr>
+          <tr><td>Cluster</td><td><code>:7444</code> controller, <code>:7445</code> worker</td></tr>
+          <tr><td>Guest agent</td><td>vsock port <code>1024</code></td></tr>
+          <tr><td>Guest network</td><td><code>192.168.127.2/24</code>, gateway and DNS <code>.1</code></td></tr>
+          <tr><td>VNC</td><td>the macOS guest's own port <code>5900</code>, through the netstack</td></tr>
+        </tbody></table>
+      </div>
+      <div>
+        <h3>Timers</h3>
+        <table><tbody>
+          <tr><td class="n">30 s</td><td>TTL and auto-sleep reaper; queue dispatch</td></tr>
+          <tr><td class="n">2 min</td><td>recovery scan (also at startup)</td></tr>
+          <tr><td class="n">1 h</td><td>database backup (24 kept); trash older than 24 h emptied; events older than 30 days and idempotency keys older than 24 h pruned</td></tr>
+          <tr><td class="n">10 min</td><td>default queue timeout</td></tr>
+          <tr><td class="n">30 s</td><td>cluster: a silent node is marked down</td></tr>
+        </tbody></table>
+      </div>
+      <div>
+        <h3>On the storage volume</h3>
+        <table><tbody>
+          <tr><td><code>state/tupac.db</code></td><td>SQLite: sandboxes, snapshots, previews, keys, nodes, events</td></tr>
+          <tr><td><code>state/backups/</code></td><td>hourly database backups</td></tr>
+          <tr><td><code>sandboxes/&lt;id&gt;/</code></td><td>disk clones, machine identifier, saved memory</td></tr>
+          <tr><td><code>images/</code></td><td>images, guest kernel, toolchain disks</td></tr>
+          <tr><td><code>trash/</code></td><td>deleted items, kept 24 h</td></tr>
+          <tr><td><code>logs/tupacd.log</code></td><td>the daemon log</td></tr>
+        </tbody></table>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="band foot">
+  <div class="wrap">
+    <p>The simulators reproduce <code>scheduler.Admission.Check</code>, <code>netstack.Policy.Decide</code>, <code>cluster.Place</code> and <code>engine.Recover</code> from the main branch, December 2026. Sandbox names, hosts and addresses are examples.</p>
+    <p>Source and documentation: <a href="https://github.com/swissmarley/tupac">github.com/swissmarley/tupac</a>, starting with <a href="https://github.com/swissmarley/tupac/blob/main/docs/architecture.md">the architecture overview</a>.</p>
+  </div>
+</footer>
+
+<script>
+{
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const GiB = 1073741824;
+const human = b => {
+  const units = [['TiB', 1099511627776], ['GiB', GiB], ['MiB', 1048576], ['KiB', 1024]];
+  for (const [n, v] of units) if (b >= v) return (b / v).toFixed(1) + ' ' + n;
+  return Math.round(b) + ' B';
+};
+const g1 = v => (Math.round(v * 10) / 10).toString();
+
+/* ================= System map and request flows ================= */
+const NODES = {
+  client: { t: 'Client', s: 'CLI, SDK, UI', z: 0 },
+  browser: { t: 'Browser', s: 'preview URL', z: 0 },
+  api: { t: 'API', s: 'auth, scopes', z: 1 },
+  proxy: { t: 'Previews', s: 'HTTPS, access', z: 1 },
+  store: { t: 'SQLite', s: 'state, events', z: 1 },
+  engine: { t: 'Engine', s: 'lifecycle', z: 1 },
+  sched: { t: 'Scheduler', s: 'admission', z: 1 },
+  netstack: { t: 'Netstack', s: 'gVisor stack', z: 1 },
+  storage: { t: 'APFS volume', s: 'CoW clones', z: 4 },
+  internet: { t: 'Internet', s: 'filtered', z: 4 },
+  vmm: { t: 'tupac-vmm', s: 'Swift, VZ', z: 2 },
+  agent: { t: 'tupac-agent', s: 'vsock 1024', z: 3 },
+  app: { t: 'Guest app', s: 'port 3000', z: 3 },
+};
+const WIDE = {
+  client: [.085, .20], browser: [.085, .63],
+  api: [.27, .20], store: [.27, .42], proxy: [.27, .63],
+  engine: [.445, .42], storage: [.445, .90],
+  sched: [.62, .20], netstack: [.62, .63], internet: [.62, .90],
+  vmm: [.855, .20], agent: [.855, .42], app: [.855, .63],
+};
+const NARROW = {
+  client: [.17, .08], browser: [.83, .08],
+  api: [.17, .27], sched: [.50, .27], proxy: [.83, .27],
+  store: [.17, .46], engine: [.50, .46],
+  storage: [.17, .66], netstack: [.50, .66], vmm: [.83, .66],
+  internet: [.17, .87], app: [.50, .87], agent: [.83, .87],
+};
+const ZONES = [
+  { x0: .01, x1: .16, y0: .04, y1: .80, c: 'z0', t: 'Clients' },
+  { x0: .185, x1: .705, y0: .04, y1: .80, c: 'z1', t: 'tupacd, one Go daemon' },
+  { x0: .745, x1: .985, y0: .04, y1: .80, c: 'z2', t: 'Per sandbox' },
+];
+const EDGES = [['client', 'api'], ['api', 'engine'], ['engine', 'sched'], ['engine', 'store'], ['engine', 'storage'], ['engine', 'netstack'], ['engine', 'vmm'], ['vmm', 'agent'], ['browser', 'proxy'], ['proxy', 'engine'], ['proxy', 'netstack'], ['netstack', 'app'], ['netstack', 'internet']];
+const ekey = (a, b) => a < b ? a + '|' + b : b + '|' + a;
+
+const FLOWS = [
+  { id: 'create', name: 'Create a sandbox', steps: [
+    { p: ['client', 'api'], m: 'POST /v1/sandboxes?wait=running', d: 'The CLI sends the spec over the Unix socket, or over HTTPS with an API key. The API checks the key\'s scope and label selector.' },
+    { p: ['api', 'engine'], m: 'Create(spec)', d: 'Defaults are filled in and the spec is validated: image, resources, network profile and rules.' },
+    { p: ['engine', 'sched'], m: 'admit', d: 'vCPUs, memory budget and disk floor, then a macOS slot lease. A refusal returns at once as 429, 503 or 507, or parks the sandbox in the queue.' },
+    { p: ['engine', 'store'], m: 'state: provisioning', d: 'The record is written before any work starts, so a crash at any later point can be recovered.' },
+    { p: ['engine', 'storage'], m: 'clonefile(image disk)', d: 'The image disk is cloned with APFS copy-on-write: instant, and no space is used until blocks change.' },
+    { p: ['engine', 'netstack'], m: 'new netstack + policy', d: 'A gVisor network stack for this sandbox alone, with its egress policy and its own DNS forwarder.' },
+    { p: ['engine', 'vmm'], m: 'spawn tupac-vmm with the spec', d: 'A detached Swift process for this VM. It outlives tupacd restarts and leaves an exit file when it ends.' },
+    { p: ['vmm', 'agent'], m: 'boot; listen on vsock 1024', d: 'Virtualization.framework boots the guest. On Linux, tupac-agent is PID 1 and switches into the image\'s root file system.' },
+    { p: ['engine', 'vmm', 'agent'], m: 'Configure: hostname, env, user', d: 'tupacd reaches the agent through a Unix socket that tupac-vmm bridges to vsock. No network and no SSH involved.' },
+    { p: ['engine', 'store'], m: 'state: running; event sandbox.running', d: 'Every state change is stored and published on the event stream.' },
+    { p: ['engine', 'api', 'client'], m: '201 Created', d: 'With ?wait=running the answer comes once the sandbox runs; without it, as soon as admission succeeds. A queued sandbox gets 202.' },
+  ] },
+  { id: 'exec', name: 'Run a command', steps: [
+    { p: ['client', 'api'], m: 'POST /v1/sandboxes/dev/exec', d: 'Or a WebSocket, for interactive sessions with a terminal.' },
+    { p: ['api', 'engine'], m: 'Exec(command)', d: 'The sandbox must be running. The call counts as activity, which postpones auto-sleep.' },
+    { p: ['engine', 'vmm', 'agent'], m: 'gRPC Exec over vsock', d: 'Through the Unix socket that tupac-vmm bridges to the guest\'s vsock port 1024.' },
+    { p: ['agent'], m: 'fork and exec', d: 'The agent runs the command with the sandbox\'s user, working directory and environment.' },
+    { p: ['agent', 'vmm', 'engine'], m: 'stdout, stderr, exit code', d: 'Output streams back as it is produced. Everything from the guest is size-limited, because the guest is untrusted.' },
+    { p: ['engine', 'api', 'client'], m: 'JSON, or an NDJSON stream', d: 'tupac sandbox exec prints the output and exits with the command\'s exit code.' },
+  ] },
+  { id: 'preview', name: 'Open a preview', steps: [
+    { p: ['browser', 'proxy'], m: 'GET https://3000-dev.tupac.internal', d: 'TUPAC\'s DNS answers for the preview domain. The certificate comes from the name-constrained internal CA, Let\'s Encrypt or Tailscale.' },
+    { p: ['proxy'], m: 'access check', d: 'A private preview needs an API key, a tailnet identity or a one-time login link; a public one needs nothing.' },
+    { p: ['proxy', 'engine'], m: 'resolve dev; wake if asleep', d: 'The host name names the sandbox and port. With wakeOnRequest, a sleeping sandbox is woken first.' },
+    { p: ['proxy', 'netstack'], m: 'dial 192.168.127.2:3000', d: 'No host port is involved: the proxy dials the guest inside the sandbox\'s own network stack.' },
+    { p: ['netstack', 'app'], m: 'TCP over the frame relay', d: 'Ethernet frames cross tupac-vmm\'s relay socket to the guest\'s virtio network card.' },
+    { p: ['app', 'netstack', 'proxy', 'browser'], m: 'HTTP response', d: 'WebSockets and streamed responses take the same path.' },
+  ] },
+  { id: 'egress', name: 'Guest egress', steps: [
+    { p: ['app', 'netstack'], m: 'DNS pypi.org to 192.168.127.1', d: 'The guest\'s resolver is the netstack\'s DNS forwarder. In internet-only it drops private answers, a defence against DNS rebinding.' },
+    { p: ['netstack', 'internet'], m: 'ask 1.1.1.1', d: 'The forwarder resolves upstream and remembers which name led to which address, for domain rules.' },
+    { p: ['app', 'netstack'], m: 'SYN 151.101.64.223:443', d: 'The connection ends inside tupacd: the guest never touches the Mac\'s network.' },
+    { p: ['netstack'], m: 'allowed by rule pypi.org', d: 'The policy decides each new connection, live, in eight gates. Try them in the egress simulator below.' },
+    { p: ['netstack', 'internet'], m: 'new connection from the Mac', d: 'tupacd opens its own connection and copies bytes both ways. The kill switch closes every tracked flow at once.' },
+    { p: ['app', 'netstack'], m: 'SYN 192.168.1.1:80', d: 'Now the guest tries the home router.' },
+    { p: ['netstack'], m: 'not in the egress allowlist', deny: true, d: 'Refused with a reset. Without an allowlist, internet-only would refuse it too: private, link-local and tailnet addresses are out of reach.' },
+  ] },
+  { id: 'sleep', name: 'Sleep and wake', steps: [
+    { p: ['client', 'api', 'engine'], m: 'POST /v1/sandboxes/dev/sleep', d: 'Or automatically, after lifecycle.autoSleepAfter without activity.' },
+    { p: ['engine', 'vmm'], m: 'save state', d: 'tupac-vmm pauses the VM and writes its memory and device state next to the disk.' },
+    { p: ['vmm'], m: 'exit 15', d: 'The process ends with code 15, which tells tupacd the state was saved. No VM process is left.' },
+    { p: ['engine', 'store'], m: 'state: sleeping', d: 'Memory and vCPUs return to the budget, and a macOS sandbox gives back its slot.' },
+    { p: ['client', 'api', 'engine'], m: 'POST /v1/sandboxes/dev/wake', d: 'Or a preview request, when wakeOnRequest is on.' },
+    { p: ['engine', 'sched'], m: 'admit again', d: 'Waking is an admission like any other, so a full host refuses it.' },
+    { p: ['engine', 'vmm'], m: 'spawn with restoreState', d: 'With the same machine identifier as before: Virtualization.framework refuses a state saved under another one (exit 13, then a cold boot).' },
+    { p: ['vmm', 'agent'], m: 'resume', d: 'Processes continue where they were. Open TCP connections may have timed out.' },
+    { p: ['engine', 'store'], m: 'state: running', d: 'For the client, the sandbox simply carried on.' },
+  ] },
+];
+
+const mapFig = $('#mapFig'), mapSvg = $('#map'), stepsEl = $('#flowSteps'), nowEl = $('#flowNow'), tabsEl = $('#flowTabs');
+const playBtn = $('#fPlay'), backBtn = $('#fBack'), nextBtn = $('#fNext');
+let G = null, flowI = 0, stepI = 0, playing = false, rafId = 0, timerId = 0, lastW = -1;
+
+function geom() {
+  const W = Math.max(280, Math.round(mapFig.clientWidth));
+  const wide = W >= 760;
+  const H = wide ? Math.round(Math.min(520, Math.max(400, W * .52))) : Math.round(Math.min(560, Math.max(440, W * 1.22)));
+  const nw = wide ? Math.min(150, Math.max(104, W * .125)) : Math.min(176, W * .27);
+  const sub = nw >= 100;
+  const nh = sub ? 50 : 38;
+  const fs = nw < 100 ? 13 : 14;
+  const P = wide ? WIDE : NARROW, pos = {};
+  for (const k in P) pos[k] = [P[k][0] * W, P[k][1] * H];
+  return { W, H, wide, nw, nh, sub, fs, pos };
+}
+
+function drawMap() {
+  const g = geom();
+  G = g;
+  lastW = g.W;
+  mapFig.style.height = g.H + 'px';
+  const { W, H, nw, nh, pos } = g;
+  let s = '';
+  if (g.wide) {
+    for (const z of ZONES) {
+      s += `<rect class="zone ${z.c}" x="${z.x0 * W}" y="${z.y0 * H}" width="${(z.x1 - z.x0) * W}" height="${(z.y1 - z.y0) * H}" rx="10"/>`;
+      s += `<text class="zl" x="${z.x0 * W + 12}" y="${z.y0 * H + 22}">${z.t}</text>`;
+    }
+    const gx0 = pos.agent[0] - nw / 2 - 14, gx1 = pos.agent[0] + nw / 2 + 14;
+    const gy0 = pos.agent[1] - nh / 2 - 14, gy1 = pos.app[1] + nh / 2 + 30;
+    s += `<rect class="zone z3" x="${gx0}" y="${gy0}" width="${gx1 - gx0}" height="${gy1 - gy0}" rx="8"/>`;
+    s += `<text class="zl" x="${gx0 + 10}" y="${gy1 - 10}">Guest VM</text>`;
+  }
+  for (const [a, b] of EDGES) s += `<line class="edge" data-e="${ekey(a, b)}" x1="${pos[a][0]}" y1="${pos[a][1]}" x2="${pos[b][0]}" y2="${pos[b][1]}"/>`;
+  s += '<path class="route" id="route" d="M0,0"/><circle class="token" id="token" r="7" cx="-40" cy="-40"/>';
+  for (const k in NODES) {
+    const n = NODES[k], [x, y] = pos[k];
+    s += `<g class="node z${n.z}" data-k="${k}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})">`;
+    s += `<rect x="${-nw / 2}" y="${-nh / 2}" width="${nw}" height="${nh}" rx="8"/>`;
+    s += `<text class="nt" y="${g.sub ? -3 : 5}" font-size="${g.fs}">${n.t}</text>`;
+    if (g.sub) s += `<text class="ns" y="15">${n.s}</text>`;
+    s += '</g>';
+  }
+  s += '<rect class="ring" id="ring" x="0" y="0" width="0" height="0" rx="10" opacity="0"/>';
+  mapSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  mapSvg.classList.toggle('narrow', !g.wide);
+  mapSvg.innerHTML = s;
+  $('#mapLegend').hidden = g.wide;
+  showStep(false);
+}
+
+function routeText(st) {
+  const names = st.p.map(k => NODES[k].t);
+  return st.p.length === 1 ? names[0] : names.join(' → ');
+}
+
+function renderTabs() {
+  if (!tabsEl.children.length) tabsEl.innerHTML = FLOWS.map((f, i) => `<button type="button" role="tab" class="tab" data-i="${i}" aria-controls="flowSteps">${f.name}</button>`).join('');
+  $$('.tab', tabsEl).forEach((b, i) => { b.setAttribute('aria-selected', String(i === flowI)); b.tabIndex = i === flowI ? 0 : -1; });
+}
+
+function renderStepUI() {
+  const f = FLOWS[flowI], n = f.steps.length, st = f.steps[stepI];
+  stepsEl.innerHTML = f.steps.map((s, i) => {
+    const cur = i === stepI;
+    return `<li><button type="button" class="step${cur ? ' cur' : ''}${s.deny ? ' deny' : ''}" data-i="${i}"${cur ? ' aria-current="step"' : ''}><span class="sn">${i + 1}</span><span><span class="sr">${esc(routeText(s))}</span>${cur ? `<code>${esc(s.m)}</code><span class="sd">${esc(s.d)}</span>` : ''}</span></button></li>`;
+  }).join('');
+  nowEl.innerHTML = `<b>${stepI + 1} of ${n}</b><span>${esc(routeText(st))}</span><code>${esc(st.m)}</code>`;
+  mapSvg.setAttribute('aria-label', `${f.name}, step ${stepI + 1} of ${n}: ${routeText(st)}, ${st.m}`);
+  backBtn.disabled = stepI === 0;
+  nextBtn.disabled = stepI === n - 1;
+  updatePlayer();
+}
+
+function updatePlayer() {
+  const last = stepI === FLOWS[flowI].steps.length - 1;
+  playBtn.textContent = playing ? 'Pause' : (last ? 'Replay' : 'Play');
+}
+
+function stepDone() {
+  if (!playing) return;
+  timerId = setTimeout(() => {
+    if (stepI < FLOWS[flowI].steps.length - 1) {
+      stepI++;
+      renderStepUI();
+      showStep(true);
+    } else {
+      playing = false;
+      updatePlayer();
+    }
+  }, 1150);
+}
+
+function showStep(animate) {
+  cancelAnimationFrame(rafId);
+  clearTimeout(timerId);
+  const g = G;
+  if (!g) return;
+  const f = FLOWS[flowI], st = f.steps[stepI];
+  const inflow = new Set(), used = new Set();
+  for (const s of f.steps) {
+    s.p.forEach(k => used.add(k));
+    for (let i = 1; i < s.p.length; i++) inflow.add(ekey(s.p[i - 1], s.p[i]));
+  }
+  const on = new Set(st.p), deny = !!st.deny;
+  $$('.edge', mapSvg).forEach(e => e.classList.toggle('inflow', inflow.has(e.dataset.e)));
+  $$('.node', mapSvg).forEach(n => {
+    const k = n.dataset.k;
+    n.classList.toggle('dim', !used.has(k));
+    n.classList.toggle('on', on.has(k));
+    n.classList.toggle('deny', deny && on.has(k));
+  });
+  const route = $('#route', mapSvg), token = $('#token', mapSvg), ring = $('#ring', mapSvg);
+  if (!route || !token || !ring) return;
+  route.classList.toggle('deny', deny);
+  token.classList.toggle('deny', deny);
+  ring.classList.toggle('deny', deny);
+  ring.setAttribute('opacity', '0');
+  const pts = st.p.map(k => g.pos[k]);
+  if (pts.length === 1) {
+    route.setAttribute('d', 'M0,0');
+    route.style.strokeDasharray = '0 1';
+    token.setAttribute('cx', -40); token.setAttribute('cy', -40);
+    if (!animate || reduceMotion) { stepDone(); return; }
+    const [cx, cy] = pts[0], t0 = performance.now(), dur = 900;
+    const tick = now => {
+      const t = Math.min(1, (now - t0) / dur), grow = 4 + 18 * t;
+      ring.setAttribute('x', cx - g.nw / 2 - grow); ring.setAttribute('y', cy - g.nh / 2 - grow);
+      ring.setAttribute('width', g.nw + 2 * grow); ring.setAttribute('height', g.nh + 2 * grow);
+      ring.setAttribute('opacity', (1 - t).toFixed(3));
+      if (t < 1) rafId = requestAnimationFrame(tick); else { ring.setAttribute('opacity', '0'); stepDone(); }
+    };
+    rafId = requestAnimationFrame(tick);
+    return;
+  }
+  route.setAttribute('d', 'M' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('L'));
+  const len = route.getTotalLength();
+  route.style.strokeDasharray = len + ' ' + len;
+  const end = () => {
+    route.style.strokeDashoffset = '0';
+    const p = pts[pts.length - 1];
+    token.setAttribute('cx', p[0]); token.setAttribute('cy', p[1]);
+    stepDone();
+  };
+  if (!animate || reduceMotion) { end(); return; }
+  token.setAttribute('cx', pts[0][0]); token.setAttribute('cy', pts[0][1]);
+  route.style.strokeDashoffset = String(len);
+  const dur = 560 + 430 * (pts.length - 1), t0 = performance.now();
+  const tick = now => {
+    const t = Math.min(1, (now - t0) / dur);
+    const e = t < .5 ? 2 * t * t : 1 - Math.pow(2 - 2 * t, 2) / 2;
+    route.style.strokeDashoffset = String(len * (1 - e));
+    const p = route.getPointAtLength(len * e);
+    token.setAttribute('cx', p.x); token.setAttribute('cy', p.y);
+    if (t < 1) rafId = requestAnimationFrame(tick); else end();
+  };
+  rafId = requestAnimationFrame(tick);
+}
+
+function selectFlow(i, focus) {
+  flowI = i; stepI = 0;
+  renderTabs();
+  if (focus) { const b = $(`.tab[data-i="${i}"]`, tabsEl); if (b) b.focus(); }
+  playing = !reduceMotion;
+  renderStepUI();
+  showStep(true);
+}
+
+function pause() { playing = false; showStep(false); updatePlayer(); }
+
+tabsEl.addEventListener('click', e => { const b = e.target.closest('.tab'); if (b) selectFlow(+b.dataset.i, false); });
+tabsEl.addEventListener('keydown', e => {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  e.preventDefault();
+  const n = FLOWS.length;
+  selectFlow((flowI + (e.key === 'ArrowRight' ? 1 : n - 1)) % n, true);
+});
+stepsEl.addEventListener('click', e => {
+  const b = e.target.closest('.step');
+  if (!b) return;
+  playing = false; stepI = +b.dataset.i; renderStepUI(); showStep(true);
+});
+playBtn.addEventListener('click', () => {
+  if (playing) { pause(); return; }
+  if (stepI === FLOWS[flowI].steps.length - 1) stepI = 0;
+  playing = true; renderStepUI(); showStep(true);
+});
+backBtn.addEventListener('click', () => { if (stepI > 0) { playing = false; stepI--; renderStepUI(); showStep(true); } });
+nextBtn.addEventListener('click', () => { if (stepI < FLOWS[flowI].steps.length - 1) { playing = false; stepI++; renderStepUI(); showStep(true); } });
+
+renderTabs();
+renderStepUI();
+drawMap();
+if (!reduceMotion) { playing = true; updatePlayer(); showStep(true); }
+const mapRO = new ResizeObserver(() => { if (Math.round(mapFig.clientWidth) !== lastW) drawMap(); });
+mapRO.observe(mapFig);
+
+/* ================= Lifecycle ================= */
+const NEXT = {
+  queued: ['provisioning', 'destroyed', 'destroying'],
+  provisioning: ['starting', 'error', 'destroying'],
+  starting: ['running', 'error', 'stopping', 'destroying'],
+  running: ['stopping', 'snapshotting', 'sleeping', 'error', 'destroying'],
+  stopping: ['stopped', 'error', 'destroying'],
+  stopped: ['starting', 'restoring', 'destroying', 'queued'],
+  sleeping: ['starting', 'restoring', 'destroying', 'stopped', 'queued'],
+  snapshotting: ['running', 'error', 'destroying'],
+  restoring: ['starting', 'stopped', 'sleeping', 'error', 'destroying'],
+  error: ['starting', 'destroying', 'stopped'],
+  destroying: ['destroyed', 'error'],
+  destroyed: [],
+};
+const HOLDS = new Set(['provisioning', 'starting', 'running', 'snapshotting', 'stopping', 'restoring']);
+const HASVM = new Set(['starting', 'running', 'snapshotting', 'stopping']);
+const LC_POS = {
+  queued: [1, 1, 1, 1], provisioning: [2, 1, 1, 2], starting: [3, 1, 1, 3], running: [4, 1, 2, 3],
+  sleeping: [1, 2, 2, 1], restoring: [2, 2, 2, 2], stopping: [3, 2, 1, 4], snapshotting: [4, 2, 2, 4],
+  stopped: [1, 4, 1, 7], error: [2, 4, 2, 7], destroying: [3, 4, 1, 8], destroyed: [4, 4, 2, 8],
+};
+const LC_ACT = {
+  running: [
+    { l: 'Stop', cmd: 'tupac sandbox stop dev', seq: ['stopping', 'stopped'] },
+    { l: 'Sleep', cmd: 'tupac sandbox sleep dev', seq: ['sleeping'], note: 'memory saved, tupac-vmm exited with 15' },
+    { l: 'Snapshot', cmd: 'tupac snapshot create dev', seq: ['snapshotting', 'running'], note: 'VM paused while its disk was cloned' },
+    { l: 'Crash the VM', cmd: '', seq: ['error'], reason: 'vmm_exited: …', note: 'tupac-vmm ended without being asked to' },
+    { l: 'Remove', cmd: 'tupac sandbox rm dev', seq: ['destroying', 'destroyed'] },
+  ],
+  stopped: [
+    { l: 'Start', cmd: 'tupac sandbox start dev', seq: ['starting', 'running'] },
+    { l: 'Start on a full host', cmd: 'tupac sandbox start dev', seq: [], fail: '429 capacity/memory-exhausted: start and wake never queue; only create --queue waits' },
+    { l: 'Restore a snapshot', cmd: 'tupac snapshot restore dev snp-1', seq: ['restoring', 'stopped'] },
+    { l: 'Remove', cmd: 'tupac sandbox rm dev', seq: ['destroying', 'destroyed'] },
+  ],
+  sleeping: [
+    { l: 'Wake', cmd: 'tupac sandbox wake dev', seq: ['starting', 'running'], wake: true },
+    { l: 'Remove', cmd: 'tupac sandbox rm dev', seq: ['destroying', 'destroyed'] },
+  ],
+  error: [
+    { l: 'Start again', cmd: 'tupac sandbox start dev', seq: ['starting', 'running'] },
+    { l: 'Remove', cmd: 'tupac sandbox rm dev', seq: ['destroying', 'destroyed'] },
+  ],
+  queued: [
+    { l: 'Capacity frees up', cmd: '', seq: ['provisioning', 'starting', 'running'], note: 'the queue dispatcher admitted it' },
+    { l: 'Queue timeout', cmd: '', seq: ['destroyed'], reason: 'scheduling/queue-timeout', note: 'still queued after scheduling.queueTimeout' },
+    { l: 'Remove', cmd: 'tupac sandbox rm dev', seq: ['destroying', 'destroyed'] },
+  ],
+  destroyed: [
+    { l: 'Create', cmd: 'tupac sandbox create --image ubuntu:24.04 --name dev', seq: ['provisioning', 'starting', 'running'], fresh: true },
+    { l: 'Create on a full host', cmd: 'tupac sandbox create --image ubuntu:24.04 --name dev --queue', seq: ['queued'], fresh: true, reason: 'Insufficient memory: memory budget 12.5 GiB exhausted (12.0 GiB in use, 1.0 GiB requested)' },
+  ],
+};
+const lcEls = { states: $('#lcStates'), acts: $('#lcActs'), name: $('#lcName'), facts: $('#lcFacts'), log: $('#lcLog'), mid: $('#lcMid') };
+const lc = { st: 'running', reason: '', clock: 9 * 3600 + 40 * 60 + 2, busy: false, log: [], cold: false };
+const hhmmss = s => [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(v => String(v).padStart(2, '0')).join(':');
+
+function lcLog(text, cls) {
+  lc.log.push({ t: hhmmss(lc.clock), text, cls: cls || '' });
+  if (lc.log.length > 40) lc.log.shift();
+}
+function lcRender() {
+  const s = lc.st, nxt = new Set(NEXT[s]);
+  lcEls.states.innerHTML = '<div class="fa"></div><div class="fb"></div><div class="fla">Holds memory, vCPUs and a macOS slot</div><div class="flb">A tupac-vmm process is running</div>' +
+    Object.keys(LC_POS).map(k => {
+      const [c, r, pc, pr] = LC_POS[k];
+      return `<div class="st${k === s ? ' cur' : ''}${nxt.has(k) ? ' next' : ''}" style="--c:${c};--r:${r};--pc:${pc};--pr:${pr}"${k === s ? ' aria-current="true"' : ''}>${k}</div>`;
+    }).join('');
+  const acts = LC_ACT[s] || [];
+  lcEls.acts.innerHTML = acts.map((a, i) => `<button type="button" class="btn${i === 0 ? ' primary' : ''}" data-i="${i}"${lc.busy ? ' disabled' : ''}>${a.l}</button>`).join('') || '<span class="small muted">working…</span>';
+  lcEls.name.textContent = s;
+  const disk = s === 'destroyed' ? 'moved to the trash, deleted after 24 h' : s === 'sleeping' ? 'disk clone and saved memory' : s === 'queued' ? 'nothing yet' : 'disk clone';
+  lcEls.facts.innerHTML =
+    `<li><span>tupac-vmm process</span><b>${HASVM.has(s) ? 'running' : 'none'}</b></li>` +
+    `<li><span>Memory, vCPUs, macOS slot</span><b>${HOLDS.has(s) ? 'held' : 'free'}</b></li>` +
+    `<li><span>On disk</span><b>${disk}</b></li>` +
+    `<li><span>Moves allowed from here</span><b>${NEXT[s].length ? NEXT[s].join(', ') : 'none: final'}</b></li>` +
+    (lc.reason ? `<li><span>stateReason</span><b><code>${esc(lc.reason)}</code></b></li>` : '');
+  lcEls.log.innerHTML = lc.log.slice().reverse().map(e => `<li><span class="t">${e.t}</span><span class="${e.cls}">${esc(e.text)}</span></li>`).join('');
+}
+function lcRun(a) {
+  if (lc.busy) return;
+  lc.clock += 7 + Math.floor(Math.random() * 20);
+  if (a.cmd) lcLog('$ ' + a.cmd, 'cmd');
+  if (a.fail) { lcLog(a.fail, 'err'); lcRender(); return; }
+  const seq = a.seq.slice();
+  const cold = !!(a.wake && lcEls.mid.checked);
+  lc.busy = true;
+  let i = 0;
+  const stepOne = () => {
+    const to = seq[i];
+    if (!a.fresh || i > 0) {
+      if (!NEXT[lc.st].includes(to)) { lcLog(`409 state/invalid-transition: ${lc.st} to ${to}`, 'err'); lc.busy = false; lcRender(); return; }
+    }
+    if (cold && to === 'running') {
+      lcLog('tupac-vmm exit 13: saved state belongs to another machine identifier', 'err');
+      lcLog('saved state removed; cold boot, processes start over');
+    }
+    lc.clock += to === 'running' ? 2 : 1;
+    lc.st = to;
+    lc.reason = (i === seq.length - 1 && a.reason) ? a.reason : '';
+    lcLog(`event sandbox.${to}` + (i === seq.length - 1 && a.note ? ` (${a.note})` : ''));
+    if (to === 'running' && a.wake && !cold) lcLog('restored from saved memory: processes continue');
+    i++;
+    if (i < seq.length) { lcRender(); setTimeout(stepOne, reduceMotion ? 0 : 420); }
+    else { lc.busy = false; lcRender(); }
+  };
+  stepOne();
+}
+lcEls.acts.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const a = (LC_ACT[lc.st] || [])[+b.dataset.i];
+  if (a) lcRun(a);
+});
+lcLog('$ tupac sandbox create --image ubuntu:24.04 --name dev', 'cmd');
+lcLog('event sandbox.provisioning'); lc.clock += 1;
+lcLog('event sandbox.starting'); lc.clock += 2;
+lcLog('event sandbox.running');
+lcRender();
+
+/* ================= Admission ================= */
+const HOSTS = [
+  { l: '8 cores, 16 GB', c: 8, m: 16 },
+  { l: '10 cores, 24 GB', c: 10, m: 24 },
+  { l: '12 cores, 32 GB', c: 12, m: 32 },
+  { l: '14 cores, 64 GB', c: 14, m: 64 },
+];
+const CAPACITY_TYPES = ['capacity/macos-slots-exhausted', 'capacity/memory-exhausted', 'capacity/cpu-exhausted'];
+const STATUS_TEXT = { 429: 'Too Many Requests', 503: 'Service Unavailable', 507: 'Insufficient Storage' };
+const ad = {
+  h: 0, pressure: false, foreign: 0, disk: 180, frozen: false, fifo: 0, nmac: 5, nlin: 2, log: [],
+  sbs: [
+    { id: 'mac3', os: 'macos', cpu: 4, mem: 4, st: 'running', pri: 0, q: 0 },
+    { id: 'mac4', os: 'macos', cpu: 4, mem: 4, st: 'running', pri: 0, q: 0 },
+    { id: 'dev', os: 'linux', cpu: 2, mem: 2, st: 'running', pri: 0, q: 0 },
+    { id: 'agent-1', os: 'linux', cpu: 1, mem: 1, st: 'sleeping', pri: 0, q: 0 },
+  ],
+};
+let adOS = 'macos';
+const adE = {
+  host: $('#adHost'), foreign: $('#adForeign'), disk: $('#adDisk'), pressure: $('#adPressure'), frozen: $('#adFrozen'),
+  mem: $('#adMem'), memTxt: $('#adMemTxt'), memMax: $('#adMemMax'), cpu: $('#adCpu'), cpuTxt: $('#adCpuTxt'), cpuMax: $('#adCpuMax'),
+  slots: $('#adSlots'), slotTxt: $('#adSlotTxt'), list: $('#adList'), queue: $('#adQueueBox'), log: $('#adLog'),
+  os: $('#adOs'), fcpu: $('#adFCpu'), fmem: $('#adFMem'), pri: $('#adPri'), q: $('#adQ'), create: $('#adCreate'),
+  trail: $('#adTrail'), verdict: $('#adVerdict'),
+};
+adE.host.innerHTML = HOSTS.map((h, i) => `<option value="${i}">${h.l}</option>`).join('');
+
+const adHolds = s => s.st === 'running';
+function adUsage(except) {
+  let cpu = 0, mem = 0, slots = 0;
+  for (const s of ad.sbs) if (s.id !== except && adHolds(s)) { cpu += s.cpu; mem += s.mem; if (s.os === 'macos') slots++; }
+  return { cpu, mem, slots };
+}
+function adReq() {
+  const id = adOS === 'macos' ? 'mac' + ad.nmac : 'agent-' + ad.nlin;
+  return { id, os: adOS, cpu: +adE.fcpu.value, mem: +adE.fmem.value, pri: +adE.pri.value, queue: adE.q.checked };
+}
+function adCheck(req, except) {
+  const h = HOSTS[ad.h], u = adUsage(except);
+  const reserve = Math.max(3.5, h.m / 5), budget = h.m - reserve, cpuBudget = h.c * 2;
+  const rows = [];
+  const out = problem => ({ rows, problem, u, reserve, budget, cpuBudget });
+  const gate = (name, ok, detail) => { rows.push({ name, ok, detail }); return ok; };
+  if (!gate('Kill switch', !ad.frozen, ad.frozen ? 'engaged: admissions are frozen' : 'not engaged'))
+    return out({ s: 503, t: 'capacity/admissions-frozen', ti: 'Admissions frozen', d: 'the kill switch is engaged; re-arm it to start sandboxes again', ra: 60 });
+  if (!gate('vCPUs within the host', req.cpu <= h.c, `${req.cpu} requested, the host has ${h.c} cores`))
+    return out({ s: 429, t: 'capacity/cpu-exhausted', ti: 'Insufficient CPU', d: `requested ${req.cpu} vCPUs but the host has ${h.c} cores`, ra: 30 });
+  const cpuOk = u.cpu + req.cpu <= cpuBudget;
+  if (!gate('vCPU budget', cpuOk, `${u.cpu} in use + ${req.cpu} ${cpuOk ? '≤' : '>'} ${cpuBudget} (${h.c} cores × 2.0 overcommit)`))
+    return out({ s: 429, t: 'capacity/cpu-exhausted', ti: 'Insufficient CPU', d: `vCPU budget ${cpuBudget} exhausted (${u.cpu} in use, ${req.cpu} requested)`, ra: 30 });
+  if (!gate('Memory pressure', !ad.pressure, ad.pressure ? 'critical' : 'normal'))
+    return out({ s: 429, t: 'capacity/memory-exhausted', ti: 'Insufficient memory', d: 'host memory pressure is critical; admissions are paused', ra: 30 });
+  const memOk = u.mem + req.mem <= budget + 1e-9;
+  if (!gate('Memory budget', memOk, `${g1(u.mem)} in use + ${g1(req.mem)} ${memOk ? '≤' : '>'} ${g1(budget)} GiB (${h.m} GiB minus a ${g1(reserve)} GiB reserve)`))
+    return out({ s: 429, t: 'capacity/memory-exhausted', ti: 'Insufficient memory', d: `memory budget ${human(budget * GiB)} exhausted (${human(u.mem * GiB)} in use, ${human(req.mem * GiB)} requested)`, ra: 30 });
+  if (!gate('Disk floor', ad.disk >= 26, `${ad.disk} GiB free; needs the 25 GiB floor plus 1 GiB`))
+    return out({ s: 507, t: 'storage/insufficient-space', ti: 'Insufficient storage', d: `${human(ad.disk * GiB)} free, need 1.0 GiB plus the 25.0 GiB safety floor` });
+  if (req.os === 'macos') {
+    const eff = 2 - ad.foreign;
+    if (!gate('macOS slot lease', u.slots < eff, `${u.slots} of ${eff} slot${eff === 1 ? '' : 's'} in use` + (ad.foreign ? ` (${ad.foreign} taken by another app)` : '')))
+      return out({ s: 429, t: 'capacity/macos-slots-exhausted', ti: 'macOS VM slots exhausted', d: `this host allows 2 concurrent macOS VMs and ${u.slots + ad.foreign} are in use (${ad.foreign} by other tools)`, ra: 60,
+        slots: { total: 2, used: u.slots, foreign: ad.foreign, queued: ad.sbs.filter(s => s.st === 'queued' && s.os === 'macos').length } });
+  }
+  return out(null);
+}
+function problemBody(p, path) {
+  const body = { detail: p.d, instance: path, requestId: '…' };
+  if (p.slots) body.slots = p.slots;
+  body.status = p.s; body.title = p.ti; body.type = 'https://tupac.dev/problems/' + p.t;
+  return JSON.stringify(body, null, 2);
+}
+function adLog(text, cls) {
+  ad.log.unshift({ text, cls: cls || '' });
+  if (ad.log.length > 6) ad.log.pop();
+}
+function adDispatch() {
+  for (const cls of ['macos', 'linux']) {
+    const skip = new Set();
+    for (;;) {
+      const q = ad.sbs.filter(s => s.st === 'queued' && s.os === cls && !skip.has(s.id)).sort((a, b) => b.pri - a.pri || a.q - b.q);
+      if (!q.length) break;
+      const head = q[0], r = adCheck(head, head.id);
+      if (r.problem) {
+        if (CAPACITY_TYPES.includes(r.problem.t)) break;
+        skip.add(head.id);
+        continue;
+      }
+      head.st = 'running';
+      adLog(`queue: ${head.id} admitted, now running`);
+    }
+  }
+}
+function adAction(id, act) {
+  const s = ad.sbs.find(x => x.id === id);
+  if (!s) return;
+  if (act === 'rm') { ad.sbs = ad.sbs.filter(x => x !== s); adLog(`${id} removed`); }
+  else if (act === 'sleep' || act === 'stop') { s.st = act === 'sleep' ? 'sleeping' : 'stopped'; adLog(`${id} ${s.st}`); }
+  else if (act === 'start') {
+    const r = adCheck(s, s.id);
+    if (r.problem) { adLog(`${s.st === 'sleeping' ? 'wake' : 'start'} ${id}: ${r.problem.s} ${r.problem.t}`, 'err'); adRender(); return; }
+    adLog(`${id} ${s.st === 'sleeping' ? 'woken' : 'started'}, now running`);
+    s.st = 'running';
+  }
+  adDispatch();
+  adRender();
+}
+function adCreate() {
+  const req = adReq(), r = adCheck(req, null);
+  if (ad.sbs.length >= 10) { adLog('remove a sandbox first: this simulator keeps ten at most', 'err'); adRender(); return; }
+  if (!r.problem) {
+    ad.sbs.push({ id: req.id, os: req.os, cpu: req.cpu, mem: req.mem, st: 'running', pri: req.pri, q: 0 });
+    adLog(`${req.id} created: 201, now running`);
+  } else if (req.queue && CAPACITY_TYPES.includes(r.problem.t)) {
+    ad.sbs.push({ id: req.id, os: req.os, cpu: req.cpu, mem: req.mem, st: 'queued', pri: req.pri, q: ++ad.fifo });
+    adLog(`${req.id} created: 202, queued (${r.problem.ti})`);
+  } else {
+    adLog(`create ${req.id}: ${r.problem.s} ${r.problem.t}`, 'err');
+    adRender();
+    return;
+  }
+  if (req.os === 'macos') ad.nmac++; else ad.nlin++;
+  adRender();
+}
+function adSegments(track, total, items, req, over, extra) {
+  const pct = v => (Math.max(0, v) / total * 100).toFixed(3) + '%';
+  let x = 0, h = extra || '';
+  for (const it of items) { h += `<div class="sg run" style="left:${pct(x)};width:${pct(it.v)}" title="${esc(it.label)}"><span>${esc(it.id)}</span></div>`; x += it.v; }
+  if (req > 0) {
+    const w = Math.max(0, Math.min(req, total - x));
+    h += `<div class="sg req${over ? ' over' : ''}" style="left:${pct(Math.min(x, total))};width:${pct(w)}" title="requested"><span>new</span></div>`;
+  }
+  return h;
+}
+function markTight(el) {
+  $$('.sg', el).forEach(sg => { sg.classList.remove('tight'); const sp = sg.firstElementChild; if (sp && sp.offsetWidth + 10 > sg.clientWidth) sg.classList.add('tight'); });
+}
+function adRender() {
+  const h = HOSTS[ad.h], req = adReq(), r = adCheck(req, null), u = r.u;
+  const running = ad.sbs.filter(adHolds);
+  // memory
+  const memOver = u.mem + req.mem > r.budget + 1e-9;
+  adE.mem.innerHTML = adSegments(adE.mem, h.m, running.map(s => ({ id: s.id, v: s.mem, label: `${s.id}: ${g1(s.mem)} GiB` })), req.mem, memOver,
+    `<div class="sg res" style="left:${(r.budget / h.m * 100).toFixed(3)}%;width:${(r.reserve / h.m * 100).toFixed(3)}%"><span>reserve</span></div>`) +
+    `<div class="bline" style="left:${(r.budget / h.m * 100).toFixed(3)}%" title="memory budget"></div>`;
+  adE.memTxt.textContent = `${g1(u.mem)} of ${g1(r.budget)} GiB budget in use; ${g1(r.reserve)} GiB reserved for the host`;
+  adE.memMax.textContent = `${h.m} GiB`;
+  // vCPU
+  const cpuOver = u.cpu + req.cpu > r.cpuBudget;
+  adE.cpu.innerHTML = adSegments(adE.cpu, r.cpuBudget, running.map(s => ({ id: s.id, v: s.cpu, label: `${s.id}: ${s.cpu} vCPUs` })), req.cpu, cpuOver, '') +
+    `<div class="bline" style="left:${(h.c / r.cpuBudget * 100).toFixed(3)}%" title="physical cores"></div>`;
+  adE.cpuTxt.textContent = `${u.cpu} of ${r.cpuBudget} in use; the line marks the ${h.c} physical cores`;
+  adE.cpuMax.textContent = `${r.cpuBudget}`;
+  // slots
+  const macs = running.filter(s => s.os === 'macos');
+  const boxes = [];
+  for (const s of macs) boxes.push(`<div class="slot used"><small>TUPAC</small><b>${esc(s.id)}</b></div>`);
+  for (let i = 0; i < ad.foreign; i++) boxes.push('<div class="slot foreign"><small>another app</small><b>foreign VM</b></div>');
+  let ghost = req.os === 'macos' && !r.problem;
+  while (boxes.length < 2) { boxes.push(ghost ? `<div class="slot ghost"><small>free</small><b>${esc(req.id)} would lease it</b></div>` : '<div class="slot"><small>free</small><b>&nbsp;</b></div>'); ghost = false; }
+  adE.slots.innerHTML = boxes.join('');
+  adE.slotTxt.textContent = `${macs.length + ad.foreign} of 2 in use`;
+  for (const o of adE.foreign.options) o.disabled = +o.value > 2 - macs.length && +o.value !== ad.foreign;
+  // list
+  adE.list.innerHTML = ad.sbs.map(s => {
+    let acts = '';
+    if (s.st === 'running') acts = `<button type="button" class="btn sm" data-a="sleep" data-id="${s.id}">Sleep</button><button type="button" class="btn sm" data-a="stop" data-id="${s.id}">Stop</button>`;
+    else if (s.st === 'sleeping' || s.st === 'stopped') acts = `<button type="button" class="btn sm" data-a="start" data-id="${s.id}">${s.st === 'sleeping' ? 'Wake' : 'Start'}</button>`;
+    acts += `<button type="button" class="btn sm" data-a="rm" data-id="${s.id}">Remove</button>`;
+    return `<li class="sbrow"><span><b>${esc(s.id)}</b> <span class="muted">${s.os === 'macos' ? 'macOS' : 'Linux'}</span></span><span class="muted">${s.cpu} vCPU, ${g1(s.mem)} GiB</span><span class="badge ${s.st}">${s.st}</span><span class="sba">${acts}</span></li>`;
+  }).join('');
+  // queue
+  const queued = ad.sbs.filter(s => s.st === 'queued');
+  if (queued.length) {
+    const order = ['macos', 'linux'].flatMap(c => queued.filter(s => s.os === c).sort((a, b) => b.pri - a.pri || a.q - b.q));
+    adE.queue.innerHTML = '<p class="lbl" style="margin-top:18px">Queue, in dispatch order: macOS first, then Linux; higher priority, then older</p><ul class="qlist">' +
+      order.map((s, i) => `<li><span><b>${esc(s.id)}</b> ${s.os === 'macos' ? 'macOS' : 'Linux'}, priority ${s.pri}</span><span class="muted">${i === 0 || order[i - 1].os !== s.os ? 'head of line' : 'waits behind it'}</span></li>`).join('') + '</ul>';
+  } else adE.queue.innerHTML = '';
+  // log
+  adE.log.innerHTML = ad.log.length ? ad.log.map(e => `<li class="${e.cls}">${esc(e.text)}</li>`).join('') : '<li class="muted">nothing yet</li>';
+  // trail
+  const all = ['Kill switch', 'vCPUs within the host', 'vCPU budget', 'Memory pressure', 'Memory budget', 'Disk floor'];
+  if (req.os === 'macos') all.push('macOS slot lease');
+  adE.trail.innerHTML = all.map((name, i) => {
+    const row = r.rows[i];
+    if (!row) return `<li class="skip"><span class="mark off">–</span><span><span class="tn">${name}</span><span class="td">not checked: an earlier check answered</span></span></li>`;
+    return `<li><span class="mark ${row.ok ? 'ok' : 'no'}">${row.ok ? '✓' : '✕'}</span><span><span class="tn">${name}</span><span class="td">${esc(row.detail)}</span></span></li>`;
+  }).join('');
+  const p = r.problem;
+  if (!p) adE.verdict.innerHTML = `<div class="verdict"><p class="vh">Admitted: 201 Created</p><p class="small">${esc(req.id)} goes to provisioning, then starting and running.</p></div>`;
+  else if (req.queue && CAPACITY_TYPES.includes(p.t)) adE.verdict.innerHTML = `<div class="verdict"><p class="vh">Queued: 202 Accepted</p><p class="small">The sandbox waits in state queued with this stateReason, and starts when capacity frees up, or is dropped after the queue timeout.</p><pre>${esc(p.ti + ': ' + p.d)}</pre></div>`;
+  else adE.verdict.innerHTML = `<div class="verdict no"><p class="vh">${p.s} ${STATUS_TEXT[p.s]}</p>${p.ra ? `<p class="small">Retry-After: ${p.ra}</p>` : ''}<pre>${esc(problemBody(p, '/v1/sandboxes'))}</pre></div>`;
+  adE.create.textContent = `Create ${req.id}`;
+  markTight(adE.mem); markTight(adE.cpu);
+}
+const adRO = new ResizeObserver(() => { markTight(adE.mem); markTight(adE.cpu); });
+adRO.observe(adE.mem);
+adE.os.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  adOS = b.dataset.os;
+  $$('button', adE.os).forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  adE.fcpu.value = adOS === 'macos' ? '4' : '1';
+  adE.fmem.value = adOS === 'macos' ? '4' : '1';
+  adRender();
+});
+[adE.fcpu, adE.fmem, adE.pri, adE.q].forEach(el => el.addEventListener('change', adRender));
+adE.host.addEventListener('change', () => { ad.h = +adE.host.value; adDispatch(); adRender(); });
+adE.foreign.addEventListener('change', () => { ad.foreign = +adE.foreign.value; adDispatch(); adRender(); });
+adE.disk.addEventListener('change', () => { ad.disk = +adE.disk.value; adDispatch(); adRender(); });
+adE.pressure.addEventListener('change', () => { ad.pressure = adE.pressure.checked; adDispatch(); adRender(); });
+adE.frozen.addEventListener('change', () => { ad.frozen = adE.frozen.checked; adDispatch(); adRender(); });
+adE.create.addEventListener('click', adCreate);
+adE.list.addEventListener('click', e => { const b = e.target.closest('button[data-a]'); if (b) adAction(b.dataset.id, b.dataset.a); });
+adRender();
+
+/* ================= Egress policy ================= */
+function parseIP(s) {
+  s = String(s).trim();
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
+    const p = s.split('.').map(Number);
+    if (p.some(x => x > 255)) return null;
+    return { v: 4, n: p.reduce((acc, x) => acc * 256n + BigInt(x), 0n) };
+  }
+  if (!s.includes(':') || !/^[0-9a-fA-F:.]+$/.test(s)) return null;
+  let head = s, tail4 = null;
+  const m = s.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (m) { const v4 = parseIP(m[2]); if (!v4) return null; tail4 = v4.n; head = m[1] + '0:0'; }
+  const halves = head.split('::');
+  if (halves.length > 2) return null;
+  const part = x => x === '' ? [] : x.split(':');
+  const a = part(halves[0]), b = halves.length === 2 ? part(halves[1]) : [];
+  if (halves.length === 2 && a.length + b.length > 7) return null;
+  const groups = halves.length === 2 ? a.concat(Array(8 - a.length - b.length).fill('0'), b) : a;
+  if (groups.length !== 8) return null;
+  let n = 0n;
+  for (const gr of groups) { if (!/^[0-9a-fA-F]{1,4}$/.test(gr)) return null; n = (n << 16n) + BigInt(parseInt(gr, 16)); }
+  if (tail4 !== null) n = ((n >> 32n) << 32n) + tail4;
+  return { v: 6, n };
+}
+function canonical(a) {
+  if (a.v === 6) {
+    const top = a.n >> 32n;
+    if (top === 0xffffn || top === (0x0064ff9bn << 64n)) return { v: 4, n: a.n & 0xffffffffn };
+  }
+  return a;
+}
+function fmtIP(a) {
+  if (a.v === 4) return [24n, 16n, 8n, 0n].map(sh => String((a.n >> sh) & 255n)).join('.');
+  const gr = [];
+  for (let i = 7; i >= 0; i--) gr.push(((a.n >> BigInt(i * 16)) & 0xffffn).toString(16));
+  let bs = -1, bl = 0;
+  for (let i = 0; i < 8;) {
+    if (gr[i] === '0') { let j = i; while (j < 8 && gr[j] === '0') j++; if (j - i > bl && j - i >= 2) { bs = i; bl = j - i; } i = j; } else i++;
+  }
+  return bs < 0 ? gr.join(':') : gr.slice(0, bs).join(':') + '::' + gr.slice(bs + bl).join(':');
+}
+const bitsOf = v => v === 4 ? 32n : 128n;
+const maskN = (n, v, len) => { const sh = bitsOf(v) - BigInt(len); return (n >> sh) << sh; };
+function parsePrefix(s) {
+  const i = s.indexOf('/');
+  if (i < 0) return null;
+  const a = parseIP(s.slice(0, i)), lenS = s.slice(i + 1);
+  if (!a || !/^\d{1,3}$/.test(lenS) || +lenS > (a.v === 4 ? 32 : 128)) return null;
+  return { v: a.v, n: maskN(a.n, a.v, +lenS), len: +lenS };
+}
+const contains = (p, a) => p.v === a.v && maskN(a.n, a.v, p.len) === p.n;
+const pfx = s => parsePrefix(s);
+const NON_PUBLIC = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16', '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4', '::/128', '::1/128', '100::/64', '2001:db8::/32', 'fc00::/7', 'fe80::/10', 'ff00::/8', '64:ff9b:1::/48'].map(pfx);
+const ALWAYS_DENIED = ['0.0.0.0/8', '127.0.0.0/8', '224.0.0.0/4', '255.255.255.255/32', '::/128', '::1/128', 'ff00::/8'].map(pfx);
+const HOST_ADDRS = ['192.168.1.20', '100.101.102.103', 'fd7a:115c:a1e0::5'];
+const isPublic = a => !NON_PUBLIC.some(p => contains(p, canonical(a)));
+function parsePort(s, raw) {
+  if (!/^\d+$/.test(s) || +s < 1 || +s > 65535) throw `rule "${raw}": invalid port "${s}"`;
+  return +s;
+}
+function parseRule(raw0) {
+  const raw = raw0.trim();
+  let host = raw, port = 0;
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    if (end < 0) throw `rule "${raw}": missing ]`;
+    const rest = host.slice(end + 1);
+    if (rest !== '') port = parsePort(rest.replace(/^:/, ''), raw);
+    host = host.slice(1, end);
+  } else {
+    const i = host.lastIndexOf(':');
+    if (i > 0 && host.split(':').length === 2) { port = parsePort(host.slice(i + 1), raw); host = host.slice(0, i); }
+  }
+  if (host === '') throw `rule "${raw}": empty host`;
+  const p = parsePrefix(host);
+  if (p) return { raw, prefix: p, port };
+  const a = parseIP(host);
+  if (a) { const c = canonical(a); return { raw, prefix: { v: c.v, n: c.n, len: c.v === 4 ? 32 : 128 }, port }; }
+  const d = host.toLowerCase().replace(/\.$/, ''), label = d.replace(/^\*\./, '');
+  if (label === '' || /[*\/ ]/.test(label) || !label.includes('.')) throw `rule "${raw}": not an address, prefix or domain`;
+  return { raw, domain: d, port };
+}
+function matchDomain(rule, name) {
+  name = name.toLowerCase().replace(/\.$/, '');
+  return rule.startsWith('*.') ? name.endsWith('.' + rule.slice(2)) : name === rule;
+}
+function ruleMatches(r, dst, port, names) {
+  if (r.port && r.port !== port) return false;
+  if (r.domain) return names.some(n => matchDomain(r.domain, n));
+  return contains(r.prefix, dst);
+}
+function allowsDNSName(profile, allow, name) {
+  if (profile === 'isolated') return [false, 'isolated sandboxes resolve nothing'];
+  if (!allow.length) return [true, 'no allowlist'];
+  let addrRule = false;
+  for (const r of allow) {
+    if (!r.domain) addrRule = true;
+    if (r.domain && matchDomain(r.domain, name)) return [true, 'matches rule ' + r.raw];
+  }
+  return addrRule ? [true, 'the allowlist has address rules'] : [false, 'no domain rule matches, which also stops DNS exfiltration'];
+}
+const GATES = ['Canonical address', 'Never reachable', 'The Mac\'s own addresses', 'Isolated profile', 'Deny rules', 'Allowlist', 'internet-only: public addresses only', 'Profile default'];
+function decide(profile, allow, deny, dstText, port, names) {
+  const g = [];
+  const fin = (allowed, reason) => ({ allowed, reason, g });
+  const parsed = parseIP(dstText);
+  if (!parsed) { g.push(['deny', 'not an IP address']); return fin(false, 'invalid destination'); }
+  const dst = canonical(parsed);
+  g.push(['pass', parsed.v !== dst.v ? `${dstText.trim()} is ${fmtIP(dst)}: mapped and NAT64 forms are unwrapped` : fmtIP(dst)]);
+  if (ALWAYS_DENIED.some(p => contains(p, dst))) { g.push(['deny', 'loopback, unspecified, multicast or broadcast']); return fin(false, 'loopback/unspecified/multicast destinations are never reachable'); }
+  g.push(['pass', 'not loopback, unspecified, multicast or broadcast']);
+  if (HOST_ADDRS.some(h => { const c = canonical(parseIP(h)); return c.v === dst.v && c.n === dst.n; })) { g.push(['deny', 'this is one of the Mac\'s addresses']); return fin(false, 'the host\'s own addresses are never reachable'); }
+  g.push(['pass', 'not ' + HOST_ADDRS.join(', ')]);
+  if (profile === 'isolated') { g.push(['deny', 'nothing leaves an isolated sandbox']); return fin(false, 'isolated sandbox'); }
+  g.push(['pass', 'profile is ' + profile]);
+  if (!deny.length) g.push(['skip', 'no deny rules']);
+  else {
+    const r = deny.find(x => ruleMatches(x, dst, port, names));
+    if (r) { g.push(['deny', 'matches ' + r.raw]); return fin(false, 'denied by rule ' + r.raw); }
+    g.push(['pass', 'no deny rule matches']);
+  }
+  const pub = isPublic(dst);
+  if (allow.length) {
+    const r = allow.find(x => ruleMatches(x, dst, port, names));
+    if (r) {
+      if (r.domain && !pub && profile === 'internet-only') { g.push(['deny', `${r.raw} matches, but the address is not public`]); return fin(false, 'domain ' + r.raw + ' resolved to a non-public address'); }
+      g.push(['allow', 'matches ' + r.raw]);
+      return fin(true, 'allowed by rule ' + r.raw);
+    }
+    g.push(['deny', 'no allow rule matches']);
+    return fin(false, 'not in the egress allowlist');
+  }
+  g.push(['skip', 'no allow rules: the profile decides']);
+  if (profile === 'internet-only') {
+    if (!pub) { g.push(['deny', 'private, link-local, shared or tailnet range']); return fin(false, 'internet-only sandboxes cannot reach private, link-local or tailnet addresses'); }
+    g.push(['pass', 'public address']);
+  } else g.push(['skip', 'bridge also reaches the LAN']);
+  g.push(['allow', 'allowed by the profile']);
+  return fin(true, profile);
+}
+const EG_SETS = [
+  { l: 'PyPI only', a: 'pypi.org\n*.pythonhosted.org', d: '' },
+  { l: 'No rules', a: '', d: '' },
+  { l: 'PyPI and a LAN database', a: 'pypi.org\n*.pythonhosted.org\n10.0.5.20:5432', d: '' },
+  { l: 'Deny wins', a: 'pypi.org\n*.pythonhosted.org', d: '151.101.0.0/16' },
+];
+const EG_DESTS = [
+  { l: 'pypi.org', ip: '151.101.64.223', port: 443, name: 'pypi.org' },
+  { l: 'files.pythonhosted.org', ip: '146.75.116.223', port: 443, name: 'files.pythonhosted.org' },
+  { l: 'github.com', ip: '140.82.121.4', port: 443, name: 'github.com' },
+  { l: 'LAN database', ip: '10.0.5.20', port: 5432, name: '' },
+  { l: 'Home router', ip: '192.168.1.1', port: 80, name: '' },
+  { l: 'Cloud metadata', ip: '169.254.169.254', port: 80, name: '' },
+  { l: 'This Mac', ip: '192.168.1.20', port: 22, name: '' },
+  { l: 'Tailnet DNS', ip: '100.100.100.100', port: 53, name: '' },
+  { l: 'Mapped IPv6', ip: '::ffff:10.0.0.1', port: 443, name: '' },
+  { l: 'NAT64', ip: '64:ff9b::c0a8:101', port: 80, name: '' },
+  { l: 'DNS rebinding', ip: '10.0.0.5', port: 443, name: 'evil.pythonhosted.org' },
+  { l: 'Loopback', ip: '127.0.0.1', port: 8080, name: '' },
+];
+const PROFILE_TXT = {
+  'internet-only': 'The default: the public internet only. DNS goes to public resolvers and private answers are dropped.',
+  bridge: 'Trusted sandboxes: the LAN too. The Mac itself stays out of reach.',
+  isolated: 'No egress at all. Exec, files and previews still work: they do not use the guest\'s network.',
+};
+const egE = { prof: $('#egProf'), profTxt: $('#egProfTxt'), sets: $('#egSets'), allow: $('#egAllow'), deny: $('#egDeny'), dests: $('#egDests'), ip: $('#egIp'), port: $('#egPort'), name: $('#egName'), out: $('#egOut') };
+let egProfile = 'internet-only';
+egE.sets.innerHTML = EG_SETS.map((s, i) => `<button type="button" class="btn sm" data-i="${i}">${s.l}</button>`).join('');
+egE.dests.innerHTML = EG_DESTS.map((d, i) => `<button type="button" class="btn sm" data-i="${i}">${d.l}</button>`).join('');
+const lines = t => t.split('\n').map(x => x.trim()).filter(Boolean);
+function egRender() {
+  egE.profTxt.textContent = PROFILE_TXT[egProfile];
+  let allow, deny;
+  try { allow = lines(egE.allow.value).map(parseRule); deny = lines(egE.deny.value).map(parseRule); }
+  catch (err) { egE.out.innerHTML = `<div class="errbox"><b>422 validation/invalid-spec.</b> The API refuses this policy: <code>${esc(err)}</code></div>`; return; }
+  if (egProfile === 'isolated' && allow.length) { egE.out.innerHTML = '<div class="errbox"><b>422 validation/invalid-spec.</b> The API refuses this policy: <code>isolated sandboxes cannot have egress allow rules</code>. Clear the allow rules or pick another profile.</div>'; return; }
+  const name = egE.name.value.trim(), names = name ? [name] : [];
+  const port = parseInt(egE.port.value, 10) || 0;
+  const res = decide(egProfile, allow, deny, egE.ip.value, port, names);
+  let dns = '';
+  if (name) {
+    const [ok, why] = allowsDNSName(egProfile, allow, name);
+    const dst = parseIP(egE.ip.value);
+    const priv = dst && !isPublic(dst) && egProfile === 'internet-only' && ok;
+    dns = `<p class="dnsline"><b>DNS:</b> the forwarder ${ok ? 'answers' : 'refuses'} <code>${esc(name)}</code> (${esc(why)})${priv ? ', but drops this private answer, so the guest only gets here by using the address directly' : ''}.</p>`;
+  }
+  const gates = GATES.map((t, i) => {
+    const row = res.g[i];
+    const cls = !row ? 'off' : row[0] === 'allow' ? 'allow' : row[0] === 'deny' ? 'deny' : row[0] === 'skip' ? 'off' : '';
+    const tag = !row ? '<span class="tag">not reached</span>' : row[0] === 'allow' ? '<span class="tag ok">allows</span>' : row[0] === 'deny' ? '<span class="tag no">denies</span>' : row[0] === 'skip' ? '<span class="tag">skipped</span>' : '<span class="tag">passes</span>';
+    return `<li class="${cls}"><span class="gn">${i + 1}</span><span><span class="gt">${t}</span>${row ? `<span class="gd">${esc(row[1])}</span>` : ''}</span>${tag}</li>`;
+  }).join('');
+  egE.out.innerHTML = `<div class="egv${res.allowed ? '' : ' no'}"><span class="big">${res.allowed ? 'Allowed' : 'Denied'}</span><code>${esc(res.reason)}</code></div>${dns}<ol class="gates">${gates}</ol>`;
+}
+egE.prof.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  egProfile = b.dataset.p;
+  $$('button', egE.prof).forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  egRender();
+});
+egE.sets.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const s = EG_SETS[+b.dataset.i];
+  egE.allow.value = s.a; egE.deny.value = s.d;
+  egRender();
+});
+egE.dests.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const d = EG_DESTS[+b.dataset.i];
+  egE.ip.value = d.ip; egE.port.value = d.port; egE.name.value = d.name;
+  egRender();
+});
+[egE.allow, egE.deny, egE.ip, egE.port, egE.name].forEach(el => el.addEventListener('input', egRender));
+egE.allow.value = EG_SETS[0].a;
+egE.ip.value = EG_DESTS[0].ip; egE.port.value = EG_DESTS[0].port; egE.name.value = EG_DESTS[0].name;
+egRender();
+
+/* ================= Storage: APFS clones ================= */
+const COW_N = 16;
+let cw = null, cowSeed = 11;
+const cowRand = () => (cowSeed = cowSeed * 16807 % 2147483647) / 2147483647;
+const cowRowsEl = $('#cowRows'), cowCmpEl = $('#cowCmp'), cowActsEl = $('#cowActs');
+function cowReset() {
+  cowSeed = 11;
+  const base = Array.from({ length: COW_N }, (_, i) => i);
+  cw = { next: COW_N, owner: {}, disks: [] };
+  base.forEach(i => { cw.owner[i] = 'image'; });
+  cw.disks.push({ id: 'image', label: 'ubuntu:24.04', sub: 'image disk', b: base.slice() });
+  cw.disks.push({ id: 'dev', label: 'dev', sub: 'clone of the image', b: base.slice() });
+  cw.disks.push({ id: 'ci', label: 'ci', sub: 'clone of the image', b: base.slice() });
+}
+function cowWrite(id, k) {
+  const d = cw.disks.find(x => x.id === id);
+  if (!d) return;
+  const idx = new Set();
+  while (idx.size < k) idx.add(Math.floor(cowRand() * COW_N));
+  for (const i of idx) { const p = cw.next++; cw.owner[p] = id; d.b[i] = p; }
+}
+function cowRender() {
+  cowRowsEl.innerHTML = cw.disks.map(d => `<div class="cowrow"><span class="cl">${esc(d.label)}<small>${esc(d.sub)}</small></span><div class="cells">${d.b.map(p => `<span class="cell o-${cw.owner[p]}" data-p="${p}"></span>`).join('')}</div></div>`).join('');
+  const unique = new Set(cw.disks.flatMap(d => d.b)).size, full = COW_N * cw.disks.length;
+  cowCmpEl.innerHTML = `<div><span>With clones</span><span class="b" style="width:${(unique / full * 100).toFixed(1)}%"></span><b>${unique} GiB</b></div><div><span>As full copies</span><span class="b full" style="width:100%"></span><b>${full} GiB</b></div>`;
+  const has = id => cw.disks.some(d => d.id === id);
+  $$('button', cowActsEl).forEach(b => {
+    const a = b.dataset.a;
+    b.disabled = (a === 'snap' && has('snap')) || (a === 'fork' && (!has('snap') || has('fork'))) || (a === 'fw' && !has('fork'));
+  });
+}
+cowActsEl.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || b.disabled) return;
+  const a = b.dataset.a;
+  if (a === 'dev') cowWrite('dev', 3);
+  else if (a === 'ci') cowWrite('ci', 2);
+  else if (a === 'snap') { const dev = cw.disks.find(d => d.id === 'dev'); cw.disks.splice(2, 0, { id: 'snap', label: 'dev snapshot', sub: 'clone taken while paused', b: dev.b.slice() }); }
+  else if (a === 'fork') { const sn = cw.disks.find(d => d.id === 'snap'); cw.disks.push({ id: 'fork', label: 'fork-1', sub: 'new sandbox from the snapshot', b: sn.b.slice() }); }
+  else if (a === 'fw') cowWrite('fork', 2);
+  else if (a === 'reset') cowReset();
+  cowRender();
+});
+cowRowsEl.addEventListener('pointerover', e => {
+  const c = e.target.closest('.cell');
+  $$('.cell.same', cowRowsEl).forEach(x => x.classList.remove('same'));
+  if (c) $$(`.cell[data-p="${c.dataset.p}"]`, cowRowsEl).forEach(x => x.classList.add('same'));
+});
+cowRowsEl.addEventListener('pointerleave', () => $$('.cell.same', cowRowsEl).forEach(x => x.classList.remove('same')));
+cowReset();
+cowWrite('dev', 3);
+cowWrite('ci', 2);
+cowRender();
+
+/* ================= Recovery ================= */
+const REC_ROWS = [
+  { id: 'booting', c: 'A boot of this sandbox is in progress', o: 'left alone: the boot reports its own outcome' },
+  { id: 'destroyed', c: 'Record destroyed, but its VM still runs', o: 'terminate the VM: 5 seconds to stop, then killed' },
+  { id: 'adopt', c: 'VM expected (starting, running, snapshotting, stopping) and alive', o: 'adopt it: re-attach the netstack; the guest never noticed' },
+  { id: 'dead', c: 'VM expected, but its process is gone', o: 'read the exit file', sub: [
+    { id: 'saved', c: 'exit 15, and the sandbox was not starting', o: 'sleeping, reason "saved"' },
+    { id: 'clean', c: 'exit 0 while stopping', o: 'stopped' },
+    { id: 'exited', c: 'any other exit', o: 'error, reason "vmm_exited: …" from the exit file' },
+    { id: 'lost', c: 'no exit file: host reboot or kill -9', o: 'error, reason "vmm_lost"' },
+  ], then: 'In every case: release the macOS slot and detach the netstack.' },
+  { id: 'interrupted', c: 'Provisioning for more than 30 minutes', o: 'error, reason "interrupted"; slot released' },
+  { id: 'destroying', c: 'Destroying, with no VM left', o: 'left for the teardown pass below' },
+];
+const REC_AFTER = [
+  { id: 'leases', t: 'Heal slot leases: a lease without a slot-holding macOS sandbox is freed' },
+  { id: 'stray', t: 'Kill stray tupac-vmm processes that no record owns' },
+  { id: 'orphans', t: 'Move sandbox folders without a record to the trash' },
+  { id: 'resume', t: 'Run every interrupted teardown again' },
+];
+const REC_SCEN = [
+  { l: 'tupacd restarted while VMs ran', hit: ['adopt'], o: 'Every running VM is adopted: tupacd re-creates its netstack and tupac-vmm resumes relaying frames. Clients only saw a short API outage, and guests saw nothing.' },
+  { l: 'The Mac rebooted', hit: ['dead', 'lost'], o: 'No VM survived and none wrote an exit file, so those sandboxes become error with reason vmm_lost. Their disks are intact: start them again.' },
+  { l: 'A VM process crashed', hit: ['dead', 'exited'], o: 'tupac-vmm wrote why it ended: the sandbox becomes error with reason "vmm_exited: …", and its slot and memory return to the budget.' },
+  { l: 'A sleep finished while tupacd was down', hit: ['dead', 'saved'], o: 'Exit code 15 means the memory was saved: the sandbox is recorded as sleeping, reason "saved", and wakes like any other.' },
+  { l: 'A stop finished while tupacd was down', hit: ['dead', 'clean'], o: 'Exit code 0 while stopping: recorded as stopped.' },
+  { l: 'A create was cut off mid-provisioning', hit: ['interrupted'], o: 'After 30 minutes in provisioning, the sandbox is marked error with reason "interrupted", and its slot is released.' },
+  { l: 'A removal was cut off', hit: ['destroying', 'resume'], o: 'The teardown simply runs again: destroying is resumable by design.' },
+  { l: 'A removed sandbox\'s VM still runs', hit: ['destroyed'], o: 'The VM is terminated: it gets 5 seconds to shut down, then it is killed.' },
+  { l: 'A tupac-vmm that no record owns', hit: ['stray'], o: 'Killed as a stray, so nothing runs that the API cannot see.' },
+  { l: 'A sandbox folder that no record owns', hit: ['orphans'], o: 'Moved to the trash, and deleted for good after 24 hours.' },
+  { l: 'A slot lease that nobody holds', hit: ['leases'], o: 'Released, so the slot is free for the next macOS sandbox.' },
+];
+let recI = 0;
+const recScenEl = $('#recScen'), recRowsEl = $('#recRows'), recAfterEl = $('#recAfter'), recOutEl = $('#recOut');
+function recRender() {
+  const hit = new Set(REC_SCEN[recI].hit);
+  if (!recScenEl.children.length) recScenEl.innerHTML = REC_SCEN.map((s, i) => `<button type="button" data-i="${i}">${esc(s.l)}</button>`).join('');
+  $$('button', recScenEl).forEach((b, i) => b.setAttribute('aria-pressed', String(i === recI)));
+  recRowsEl.innerHTML = REC_ROWS.map(r => `<li class="${hit.has(r.id) ? 'hit' : ''}"><span class="rc">${r.c}</span><span class="ro">${r.o}</span>${r.sub ? `<ul>${r.sub.map(s => `<li class="${hit.has(s.id) ? 'hit' : ''}"><span class="rc">${s.c}</span><span class="ro">${s.o}</span></li>`).join('')}</ul><span class="then">${r.then}</span>` : ''}</li>`).join('');
+  recAfterEl.innerHTML = REC_AFTER.map(r => `<li class="${hit.has(r.id) ? 'hit' : ''}"><span class="rc">${r.t}</span></li>`).join('') + '<li><span class="ro">The trash is emptied of items older than 24 hours, and the queue is dispatched.</span></li>';
+  recOutEl.textContent = REC_SCEN[recI].o;
+}
+recScenEl.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { recI = +b.dataset.i; recRender(); } });
+recRender();
+
+/* ================= Cluster placement ================= */
+const IMG = { linux: 'python:3.12', macos: 'macos-15-tupac' };
+const cl = {
+  req: { os: 'macos', mem: 4, pin: '', queue: false },
+  nodes: [
+    { id: 'mini-1', local: true, role: 'controller, this Mac', status: 'ready', ram: 16, budget: 12.5, used: 8, slots: 2, img: { linux: true, macos: true }, n: 3 },
+    { id: 'mini-2', local: false, role: 'worker', status: 'ready', ram: 16, budget: 12.5, used: 2, slots: 0, img: { linux: true, macos: false }, n: 1 },
+    { id: 'studio', local: false, role: 'worker', status: 'ready', ram: 64, budget: 51.2, used: 24, slots: 1, img: { linux: false, macos: true }, n: 6 },
+  ],
+};
+const clNodesEl = $('#clNodes'), clOutEl = $('#clOut');
+function clPlace() {
+  const req = cl.req, info = {};
+  cl.nodes.forEach(n => { info[n.id] = { why: '', score: null, parts: [] }; });
+  const cands = cl.nodes.filter(n => n.local || n.status === 'ready');
+  cl.nodes.filter(n => !cands.includes(n)).forEach(n => { info[n.id].why = `not a candidate: ${n.status}`; });
+  const capable = cands.filter(n => !req.pin || n.id === req.pin);
+  cands.filter(n => !capable.includes(n)).forEach(n => { info[n.id].why = `skipped: the request is pinned to ${req.pin}`; });
+  if (!capable.length) {
+    const d = req.pin ? `node "${req.pin}" is unknown, down, draining or cannot run ${req.os} sandboxes` : `no node can run ${req.os} sandboxes`;
+    return { info, err: { s: 422, t: 'scheduling/no-capable-node', ti: 'No capable node', d } };
+  }
+  const fits = n => {
+    if (req.os === 'macos' && 2 - n.slots <= 0) return 'full: no free macOS slot';
+    if (n.used + req.mem > n.budget + 1e-9) return `full: ${g1(n.used)} + ${g1(req.mem)} GiB is over its ${g1(n.budget)} GiB budget`;
+    return '';
+  };
+  let ok = capable.filter(n => !fits(n));
+  capable.filter(n => fits(n)).forEach(n => { info[n.id].why = fits(n); });
+  let queued = false;
+  if (!ok.length) {
+    if (!req.queue) return { info, err: { s: 429, t: 'capacity/cluster-exhausted', ti: 'No node has capacity', d: `every node is at capacity for ${req.os} sandboxes (macOS: 2 VMs per Mac); retry later or use scheduling.onCapacity = queue` } };
+    ok = capable; queued = true;
+  }
+  for (const n of ok) {
+    const parts = [];
+    let s = 0;
+    if (n.img[req.os]) { s += 100; parts.push('+100 image cached'); }
+    const free = 50 * (n.budget - Math.min(n.budget, n.used)) / n.budget;
+    s += free; parts.push(`+${free.toFixed(1)} free memory`);
+    if (req.os === 'macos') { const fs = 2 - n.slots; s += 10 * fs; parts.push(`+${10 * fs} free slots`); }
+    s -= n.n; parts.push(`−${n.n} sandboxes`);
+    info[n.id].score = s; info[n.id].parts = parts;
+  }
+  const ranked = ok.slice().sort((a, b) => info[b.id].score - info[a.id].score || (b.local ? 1 : 0) - (a.local ? 1 : 0));
+  return { info, ranked, win: ranked[0], queued };
+}
+function clBuildNodes() {
+  clNodesEl.innerHTML = cl.nodes.map((n, i) => {
+    const memOpts = [0, 2, 4, 8, 12, 16, 24, 32, 40, 48].filter(v => v <= n.budget);
+    return `<div class="panel nodecard"><h3>${n.id} <small>${n.role}, ${n.ram} GB</small></h3>
+      <div class="fields">
+        <label><span class="lbl">Status</span><select data-i="${i}" data-f="status"${n.local ? ' disabled' : ''}>${['ready', 'draining', 'down'].map(v => `<option${v === n.status ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label><span class="lbl">Memory in use</span><select data-i="${i}" data-f="used">${memOpts.map(v => `<option value="${v}"${v === n.used ? ' selected' : ''}>${v} of ${g1(n.budget)} GiB</option>`).join('')}</select></label>
+        <label><span class="lbl">macOS slots used</span><select data-i="${i}" data-f="slots">${[0, 1, 2].map(v => `<option${v === n.slots ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label><span class="lbl">Sandboxes</span><select data-i="${i}" data-f="n">${[0, 1, 2, 3, 4, 6, 8].map(v => `<option${v === n.n ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+      </div>
+      <label class="check"><input type="checkbox" data-i="${i}" data-f="img"> <span class="imgl"></span></label></div>`;
+  }).join('');
+}
+function clRender() {
+  const res = clPlace(), req = cl.req;
+  $$('.nodecard', clNodesEl).forEach((card, i) => {
+    const n = cl.nodes[i];
+    card.classList.toggle('win', !!(res.win && res.win.id === n.id));
+    $('input[data-f="img"]', card).checked = !!n.img[req.os];
+    $('.imgl', card).textContent = `Has ${IMG[req.os]} cached`;
+  });
+  const label = n => `${n.id}${n.local ? ' (this Mac)' : ''}`;
+  let h = '';
+  if (res.err) h += `<div class="verdict no"><p class="vh">${res.err.s} ${res.err.s === 429 ? 'Too Many Requests' : 'Unprocessable Content'}</p><pre>${esc(problemBody(res.err, '/v1/sandboxes'))}</pre></div>`;
+  else h += `<div class="verdict"><p class="vh">${res.queued ? 'Queued on' : 'Placed on'} ${esc(label(res.win))}</p><p class="small">${res.queued ? 'No node fits now, so the sandbox waits in the queue of the best-scoring capable node (202).' : res.win.local ? 'The controller creates it itself.' : 'The controller pulls the image there if needed, then forwards the create to that node\'s API over mutual TLS.'}</p></div>`;
+  const order = res.ranked ? res.ranked.concat(cl.nodes.filter(n => !res.ranked.includes(n))) : cl.nodes;
+  h += '<ol class="rank" style="margin-top:14px">' + order.map(n => {
+    const inf = res.info[n.id], isWin = res.win && res.win.id === n.id;
+    const score = inf.score === null ? '' : inf.score.toFixed(1);
+    const why = inf.score === null ? inf.why : inf.parts.join(', ');
+    return `<li class="${isWin ? 'win' : ''}"><b>${esc(label(n))}</b><span class="score">${score}</span><span class="why">${esc(why)}</span></li>`;
+  }).join('') + '</ol>';
+  clOutEl.innerHTML = h;
+  $('#clImg').textContent = `Image: ${IMG[req.os]}. Placement prefers a node that already holds it, to skip a pull.`;
+}
+clNodesEl.addEventListener('change', e => {
+  const el = e.target, n = cl.nodes[+el.dataset.i];
+  if (!n) return;
+  const f = el.dataset.f;
+  if (f === 'img') n.img[cl.req.os] = el.checked;
+  else if (f === 'status') n.status = el.value;
+  else n[f] = +el.value;
+  clRender();
+});
+$('#clOs').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  cl.req.os = b.dataset.os;
+  $$('#clOs button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  clRender();
+});
+$('#clMem').addEventListener('change', e => { cl.req.mem = +e.target.value; clRender(); });
+$('#clPin').addEventListener('change', e => { cl.req.pin = e.target.value; clRender(); });
+$('#clQ').addEventListener('change', e => { cl.req.queue = e.target.checked; clRender(); });
+clBuildNodes();
+clRender();
+}
+</script>
+</body>
+</html>

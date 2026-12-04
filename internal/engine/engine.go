@@ -1,9 +1,7 @@
 // Package engine is the single-node worker core: it admits sandboxes (resources + macOS
 // slots), drives them through the lifecycle state machine with a compute driver, executes
-// commands through the guest agent and reconciles state after crashes.
-//
-// In Phase 2 it is used directly by the `tupac` CLI; Phase 3 puts the API server in front
-// of it and moves state to SQLite.
+// commands through the guest agent and reconciles state after crashes. tupacd's API server
+// sits in front of it; state lives in the SQLite store.
 package engine
 
 import (

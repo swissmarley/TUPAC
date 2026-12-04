@@ -120,7 +120,7 @@ func Run(ctx context.Context, opt Options) (Result, error) {
 		if err := os.MkdirAll(filepath.Dir(res.ConfigPath), 0o755); err != nil {
 			return res, err
 		}
-		header := "# TUPAC configuration — written by `tupac init`. See docs/rfc/0001-architecture.md §11.3.\n"
+		header := "# TUPAC configuration — written by `tupac init`. Reference: docs/configuration.md\n"
 		if err := os.WriteFile(res.ConfigPath, append([]byte(header), b...), 0o640); err != nil {
 			return res, err
 		}

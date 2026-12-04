@@ -28,7 +28,7 @@ type Lease struct {
 
 // LeaseStore persists leases. Implementations must make Acquire atomic: the invariant
 // "at most `total` leases per node, unique slot index" must hold under concurrency.
-// (Phase 3 adds a SQLite implementation backed by UNIQUE(node_id, slot_index).)
+// (The SQLite implementation relies on UNIQUE(node_id, slot_index).)
 type LeaseStore interface {
 	Acquire(ctx context.Context, nodeID, sandboxID string, total int, now time.Time) (Lease, error)
 	Release(ctx context.Context, leaseID string) error

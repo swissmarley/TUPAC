@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | r6 — Phases 2–5 implemented (engine, drivers, agent, API, SQLite, CLI, netstack, previews, PKI, Tailscale, dashboard, TupacBar, cluster); awaiting validation on real Macs |
+| **Status** | r7 — implemented (engine, drivers, agent, API, SQLite, CLI, netstack, previews, PKI, Tailscale, dashboard, TupacBar, cluster); core engine validated on a Mac mini M1 (Linux and macOS sandboxes, the two-macOS-VM limit, sleep and wake). User documentation: [`docs/`](../README.md) |
 | **Scope** | Whole system: compute, control plane, networking, storage, host ops, clustering |
 | **Targets** | macOS 15+ on Apple Silicon (`arm64`); feature-detected extras on macOS 26+ |
 | **Supersedes** | — |
@@ -908,7 +908,8 @@ TUPAC/
 ├── docs/
 │   ├── rfc/0001-architecture.md     # this document
 │   ├── adr/                         # one file per decision as they evolve
-│   └── guides/                      # install, operations, security model
+│   ├── playground/index.html        # interactive architecture explainer
+│   └── *.md                         # guides: getting started, sandboxes, networking, API, operations, security
 ├── test/
 │   ├── qemuboot/                    # boots the real guest stack in QEMU (build tag qemu)
 │   ├── e2e/                         # Go, build tag e2e

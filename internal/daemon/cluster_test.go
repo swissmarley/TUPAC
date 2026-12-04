@@ -43,7 +43,7 @@ func nodeByName(t *testing.T, c *client.Client, name string) types.Node {
 	return types.Node{}
 }
 
-// TestTwoNodeCluster is the Phase 5 exit criterion run with fake VMMs: two Macs, four macOS
+// TestTwoNodeCluster runs the cluster end to end with fake VMMs: two Macs, four macOS
 // VMs (two per node), routing of exec/preview/port-forward to the worker through the
 // controller, drain, cluster-wide kill switch, and node loss and recovery.
 func TestTwoNodeCluster(t *testing.T) {
