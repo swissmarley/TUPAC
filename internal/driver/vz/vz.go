@@ -228,7 +228,8 @@ func (d *Driver) BuildSpec(sb *sandbox.Sandbox, img image.Image, resume bool) (*
 		}
 		spec.Linux = &vmm.LinuxBoot{
 			Kernel: ga.Kernel, Initrd: ga.Initramfs, Rosetta: sb.Spec.Rosetta,
-			Cmdline: fmt.Sprintf("console=hvc0 quiet loglevel=3 tupac.id=%s tupac.root=/dev/vda tupac.net=%s", sb.ID, netArg),
+			Cmdline:           fmt.Sprintf("console=hvc0 quiet loglevel=3 tupac.id=%s tupac.root=/dev/vda tupac.net=%s", sb.ID, netArg),
+			MachineIdentifier: filepath.Join(dir, image.MachineIDFile), // kept for the sandbox's lifetime: sleep/wake needs it
 		}
 	case sandbox.MacOS:
 		w, h := 1920, 1080
@@ -288,14 +289,37 @@ func (d *Driver) Start(ctx context.Context, sb *sandbox.Sandbox, img image.Image
 	}
 	d.Log.Info("vmm spawned", "sandbox", sb.ID, "pid", rec.PID, "os", d.GuestOS, "resume", spec.RestoreState != "")
 
+	outer := ctx
 	ctx, cancel := context.WithTimeout(ctx, d.BootTimeout)
 	defer cancel()
-	c := vmm.NewClient(p.Control)
-	if err := waitSocket(ctx, p.Control, rec); err != nil {
+	// Stop waiting as soon as tupac-vmm exits: its exit file says why, now rather than at
+	// the end of the boot timeout.
+	ctx, stopWatch := watchVMM(ctx, rec)
+	defer stopWatch()
+	fail := func(err error) error {
+		if errors.Is(context.Cause(ctx), errVMMExited) {
+			err = errVMMExited // the exit file, added by startFailure, says why
+		}
 		return d.startFailure(sb, rec, err)
 	}
-	if _, err := c.WaitState(ctx, vmm.StateRunning); err != nil {
-		return d.startFailure(sb, rec, err)
+	c := vmm.NewClient(p.Control)
+	err = waitSocket(ctx, p.Control, rec)
+	if err == nil {
+		_, err = c.WaitState(ctx, vmm.StateRunning)
+	}
+	if err != nil {
+		if ex, xerr := vmm.ReadExit(p.Exit); xerr == nil && ex.Code == vmm.ExitRestoreFailed && spec.RestoreState != "" {
+			// The saved state cannot be restored (a host or TUPAC update, or a state saved by
+			// an older TUPAC). Boot from the disk instead: the memory state is lost, the
+			// sandbox is not.
+			_ = vmm.Terminate(rec, 3*time.Second)
+			_ = os.Remove(spec.RestoreState)
+			d.Log.Warn("restoring the saved state failed; booting from the disk instead (memory state lost)",
+				"sandbox", sb.ID, "err", ex.Message)
+			opt.Resume = false
+			return d.Start(outer, sb, img, opt)
+		}
+		return fail(err)
 	}
 	if spec.RestoreState != "" {
 		_ = os.Remove(spec.RestoreState) // consumed; never resume twice from the same state
@@ -305,12 +329,12 @@ func (d *Driver) Start(ctx context.Context, sb *sandbox.Sandbox, img image.Image
 	}
 	ac, err := agentclient.Dial(p.Agent)
 	if err != nil {
-		return d.startFailure(sb, rec, err)
+		return fail(err)
 	}
 	defer ac.Close()
 	info, err := ac.WaitReady(ctx)
 	if err != nil {
-		return d.startFailure(sb, rec, fmt.Errorf("agent did not become ready: %w", err))
+		return fail(fmt.Errorf("agent did not become ready: %w", err))
 	}
 	cfg := &agentv1.ConfigureRequest{Hostname: sb.ID, SandboxId: sb.ID, Env: map[string]string{}}
 	for _, kv := range img.Config.Env {
@@ -326,12 +350,36 @@ func (d *Driver) Start(ctx context.Context, sb *sandbox.Sandbox, img image.Image
 		cfg.DefaultUser = u
 	}
 	if _, err := ac.API.Configure(ctx, cfg); err != nil {
-		return d.startFailure(sb, rec, fmt.Errorf("configure agent: %w", err))
+		return fail(fmt.Errorf("configure agent: %w", err))
 	}
 	if len(info.IpAddresses) > 0 {
 		sb.GuestIP = info.IpAddresses[0]
 	}
 	return nil
+}
+
+// errVMMExited cancels a start's waits when tupac-vmm exits during the start.
+var errVMMExited = errors.New("tupac-vmm exited")
+
+// watchVMM returns a context that is cancelled (cause errVMMExited) once rec's process exits.
+func watchVMM(ctx context.Context, rec vmm.Record) (context.Context, context.CancelFunc) {
+	wctx, cancel := context.WithCancelCause(ctx)
+	go func() {
+		t := time.NewTicker(250 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-wctx.Done():
+				return
+			case <-t.C:
+				if vmm.Identify(rec) != nil {
+					cancel(errVMMExited)
+					return
+				}
+			}
+		}
+	}()
+	return wctx, func() { cancel(nil) }
 }
 
 func waitSocket(ctx context.Context, path string, rec vmm.Record) error {

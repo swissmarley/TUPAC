@@ -55,6 +55,10 @@ type LinuxBoot struct {
 	Initrd  string `json:"initrd,omitempty"`
 	Cmdline string `json:"cmdline"`
 	Rosetta bool   `json:"rosetta,omitempty"`
+	// MachineIdentifier is a file holding VZGenericMachineIdentifier.dataRepresentation.
+	// Restoring a saved state needs the identifier the state was saved with; if the file does
+	// not exist, tupac-vmm generates an identifier and writes it.
+	MachineIdentifier string `json:"machineIdentifier,omitempty"`
 }
 
 // MacOSBoot configures VZMacOSBootLoader and the Mac platform.

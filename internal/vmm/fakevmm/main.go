@@ -36,6 +36,9 @@ type fake struct {
 	mu    sync.Mutex
 	state string
 	start time.Time
+	// machineID stands for the VM's platform identifier. A saved state records it and, as
+	// with Virtualization.framework, restores only into a VM with the same identifier.
+	machineID string
 }
 
 func main() {
@@ -65,13 +68,13 @@ func main() {
 				f.exit(vmm.ExitVMLimit, "vm-limit", "the number of VMs exceeds the system limit")
 			}
 		}
-		if _, err := os.Stat(spec.MacOS.MachineIdentifier); err != nil {
-			_ = os.WriteFile(spec.MacOS.MachineIdentifier, []byte("fake-machine-id"), 0o600)
-		}
-	}
-	if spec.RestoreState != "" {
-		if b, err := os.ReadFile(spec.RestoreState); err != nil || string(b) != "fake-saved-state" {
-			f.exit(vmm.ExitRestoreFailed, "restore-failed", "bad saved state")
+		f.machineID = machineID(spec.MacOS.MachineIdentifier, "fake-machine-id")
+	} else {
+		// A generic platform gets a fresh identifier unless the spec names a file for it.
+		random := fmt.Sprintf("generic-%d-%d", os.Getpid(), time.Now().UnixNano())
+		f.machineID = random
+		if spec.Linux != nil && spec.Linux.MachineIdentifier != "" {
+			f.machineID = machineID(spec.Linux.MachineIdentifier, random)
 		}
 	}
 
@@ -92,6 +95,15 @@ func main() {
 	}
 	go f.serve(cl)
 
+	if spec.RestoreState != "" {
+		// Restoring takes a moment, and the control socket answers "starting" meanwhile, as
+		// tupac-vmm's does.
+		time.Sleep(300 * time.Millisecond)
+		if b, err := os.ReadFile(spec.RestoreState); err != nil || string(b) != savedState(f.machineID) {
+			f.exit(vmm.ExitRestoreFailed, "restore-failed", `Error Domain=VZErrorDomain Code=12 "The virtual machine failed to restore with error “invalid argument”."`)
+		}
+	}
+
 	if g, err := f.startGuestNet(); err != nil {
 		f.exit(vmm.ExitConfigError, "network", err.Error())
 	} else if g != nil {
@@ -108,6 +120,17 @@ func main() {
 	<-sigs
 	f.exit(vmm.ExitClean, "signal", "terminated")
 }
+
+// machineID reads the identifier in path, creating it with def if the file does not exist.
+func machineID(path, def string) string {
+	if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+		return string(b)
+	}
+	_ = os.WriteFile(path, []byte(def), 0o600)
+	return def
+}
+
+func savedState(machineID string) string { return "fake-saved-state for " + machineID }
 
 func runningMacOS(runtimeDir, self string) int {
 	entries, _ := os.ReadDir(runtimeDir)
@@ -191,7 +214,7 @@ func (f *fake) handle(r req) (any, func()) {
 	case "save":
 		var p vmm.SaveParams
 		_ = json.Unmarshal(r.Params, &p)
-		if err := os.WriteFile(p.Path, []byte("fake-saved-state"), 0o600); err != nil {
+		if err := os.WriteFile(p.Path, []byte(savedState(f.machineID)), 0o600); err != nil {
 			return err, nil
 		}
 		if !p.ExitAfter {

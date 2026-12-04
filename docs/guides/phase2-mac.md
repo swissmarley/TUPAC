@@ -51,6 +51,12 @@ tupac sandbox sleep a1 && tupac sandbox start a1          # save/restore memory
 tupac sandbox rm a1
 ```
 
+A saved state restores only into a VM with the machine identifier it was saved with, so each
+sandbox keeps its identifier in `machine-id.bin` in its directory. If a saved state cannot be
+restored (for example one saved by an older TUPAC, or after a macOS update), `start` boots the
+sandbox from its disk instead and logs a warning: the processes that were running are gone, the
+files are not.
+
 Network profiles: `internet-only` (default: public internet only, never your LAN or the Mac),
 `bridge` (everything the Mac can reach; trusted workloads) and `isolated` (none). They are
 enforced by TUPAC's netstack; with `network.mode = "nat"` only `bridge` and `isolated` are

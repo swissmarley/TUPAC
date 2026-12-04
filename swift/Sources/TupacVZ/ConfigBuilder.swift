@@ -125,7 +125,19 @@ public final class ConfigBuilder {
         }
         bl.commandLine = l.cmdline
         c.bootLoader = bl
-        c.platform = VZGenericPlatformConfiguration()
+        // A generic platform gets a random identifier unless one is set, and a saved state
+        // restores only into a VM with the identifier it was saved with: keep it in a file
+        // for the sandbox's lifetime (sleep/wake, memory snapshots).
+        let p = VZGenericPlatformConfiguration()
+        if let path = l.machineIdentifier, !path.isEmpty {
+            let url = URL(fileURLWithPath: path)
+            if let data = try? Data(contentsOf: url), let mid = VZGenericMachineIdentifier(dataRepresentation: data) {
+                p.machineIdentifier = mid
+            } else {
+                try p.machineIdentifier.dataRepresentation.write(to: url, options: .atomic)
+            }
+        }
+        c.platform = p
     }
 
     private func configureMacOS(_ c: VZVirtualMachineConfiguration) throws {
