@@ -172,7 +172,7 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 	if err := sshRun(client, "sudo -S -p '' sh -c '"+install+"'", strings.NewReader(opt.SSHPassword+"\n")); err != nil {
 		return image.Image{}, fmt.Errorf("seal: install agent: %w", err)
 	}
-	step("preparing the image for sandboxes (Tart guest agent off, automatic macOS updates off)")
+	step("preparing the image for sandboxes (Tart guest agent off, automatic macOS updates off, Screen Sharing on)")
 	if err := sshRun(client, "sudo -S -p '' sh -c '"+sealPrepareScript()+"'", strings.NewReader(opt.SSHPassword+"\n")); err != nil {
 		return image.Image{}, fmt.Errorf("seal: prepare image: %w", err)
 	}
@@ -458,7 +458,8 @@ func sealDiagScript() string {
 //   - automatic macOS updates: sandboxes usually have no internet, so an update that is
 //     scheduled or staged would retry, and restart the guest, at every boot.
 //
-// The disabled launchd files are kept in /Library/TUPAC/disabled.
+// The disabled launchd files are kept in /Library/TUPAC/disabled. It also turns Screen Sharing
+// on, which `tupac sandbox vnc` connects to (guest port 5900); macOS accounts log in as usual.
 func sealPrepareScript() string {
 	return strings.Join([]string{
 		"mkdir -p /Library/TUPAC/disabled",
@@ -468,6 +469,8 @@ func sealPrepareScript() string {
 		"for k in AutomaticCheckEnabled AutomaticDownload AutomaticallyInstallMacOSUpdates CriticalUpdateInstall ConfigDataInstall; do " +
 			"defaults write /Library/Preferences/com.apple.SoftwareUpdate \"$k\" -bool false; done",
 		"defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false",
+		"launchctl enable system/com.apple.screensharing",
+		"launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.screensharing.plist >/dev/null 2>&1",
 		"true",
 	}, "; ")
 }
