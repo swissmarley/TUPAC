@@ -1,6 +1,6 @@
-// Package state persists engine state. Phase 2 uses JSON files guarded by flock(2), which
-// keeps concurrent `tupac` CLI invocations consistent on one host. Phase 3 replaces this
-// with the SQLite store behind the same methods.
+// Package state persists engine state. tupacd uses the SQLite store; the JSON file store
+// (guarded by flock(2)) backs tests and is imported into SQLite when an older
+// installation is upgraded.
 package state
 
 import (

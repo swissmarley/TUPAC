@@ -425,7 +425,7 @@ func (d *Doctor) checkService(ctx context.Context) []Result {
 	if res, ok := d.run(ctx, "dscl", ".", "-read", "/Users/_tupac", "UniqueID"); ok && res.ExitCode == 0 {
 		acct.Status, acct.Detail = OK, strings.TrimSpace(res.Stdout)
 	} else {
-		acct.Status, acct.Detail, acct.Hint = Warn, "not created", "`sudo tupac init --service-account` creates it (used by the Phase 3 daemon)"
+		acct.Status, acct.Detail, acct.Hint = Warn, "not created", "`sudo tupac init --service-account` creates it (the LaunchDaemon runs as this account)"
 	}
 	ld := Result{ID: "service.launchd", Area: "service", Title: "LaunchDaemon dev.tupac.tupacd"}
 	if res, ok := d.run(ctx, "launchctl", "print", "system/dev.tupac.tupacd"); ok && res.ExitCode == 0 {

@@ -1,5 +1,5 @@
-// Package cli implements the `tupac` command line. In Phase 2 it drives the engine
-// directly on the local host ("local mode"); Phase 3 turns it into an API client.
+// Package cli implements the `tupac` command line: a client of the tupacd API, plus the
+// host commands (init, doctor, service, up/down) that run on the Mac itself.
 package cli
 
 import (

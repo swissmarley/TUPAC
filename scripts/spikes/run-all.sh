@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Phase 2 validation spikes on a real Apple Silicon Mac (RFC 0001 §17).
+# Validation spikes on a real Apple Silicon Mac (RFC 0001 §17).
 # Prerequisites: `make build`, `tupac init`, `tupac guest install`, `tupac up`.
 #
 #   scripts/spikes/run-all.sh [linux-image]
 #
-# Each spike prints PASS/FAIL/SKIP plus measurements. Paste the output into the Phase 2
-# review so the RFC's open questions can be closed.
+# Each spike prints PASS/FAIL/SKIP plus measurements, to check a host or to attach to a
+# bug report.
 set -uo pipefail
 
 TUPAC=${TUPAC:-tupac}
@@ -37,7 +37,8 @@ if ((${#times[@]})); then
   pass S3 "create->running ms: ${times[*]} (p50 ${p50} ms; first includes ext4 rootfs build); guest kernel $out"
 fi
 
-# S4 (partial): NAT throughput is Phase 4 (netstack); here we only check DHCP + DNS work.
+# S4 (partial): only DHCP and DNS are checked here; netstack throughput has a Go benchmark
+# (go test ./internal/netstack -bench Throughput).
 echo "== NAT networking"
 id=$($TUPAC sandbox create --image "$IMG" --network bridge --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 if $TUPAC sandbox exec "$id" --shell -- 'wget -q -O /dev/null https://example.com && echo ok' | grep -q ok; then

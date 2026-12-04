@@ -43,7 +43,7 @@ type Daemon struct {
 	Auth   *auth.Service
 	API    *api.Server
 
-	// Network (Phase 4).
+	// Networking: per-sandbox netstacks, preview CA and certificates, Tailscale, preview proxy.
 	Net        *netstack.Manager
 	PKI        *pki.Authority
 	ACME       *pki.ACME
@@ -51,7 +51,7 @@ type Daemon struct {
 	Proxy      *proxy.Server
 	staticCert *tls.Certificate
 
-	// Cluster (Phase 5): controller side (Ctrl, DP) or worker side (Identity, Worker).
+	// Cluster: controller side (Ctrl, DP) or worker side (Identity, Worker).
 	Ctrl          *cluster.Controller
 	DP            *cluster.DataPlane
 	Identity      *cluster.Identity
@@ -104,9 +104,9 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*Daemon, error) {
 		return nil, err
 	}
 	if n, err := d.Store.ImportFileStore(l.State()); err != nil {
-		return nil, fmt.Errorf("import phase 2 state: %w", err)
+		return nil, fmt.Errorf("import legacy JSON state: %w", err)
 	} else if n > 0 {
-		log.Info("imported Phase 2 state into SQLite", "sandboxes", n)
+		log.Info("imported legacy JSON state into SQLite", "sandboxes", n)
 	}
 	if d.Engine, err = engine.OpenWithStore(cfg, log, d.Store); err != nil {
 		return nil, err

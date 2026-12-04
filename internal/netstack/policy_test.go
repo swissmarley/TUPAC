@@ -12,8 +12,8 @@ func decide(t *testing.T, p *Policy, dst string, port uint16, names ...string) D
 	return p.Decide(netip.MustParseAddr(dst), port, names, hostAddrs)
 }
 
-// TestInternetOnlyEscapeMatrix is the escape-attempt matrix from RFC 0001 §16 (Phase 4 exit
-// criterion): every non-public destination must be denied for internet-only sandboxes.
+// TestInternetOnlyEscapeMatrix is the escape-attempt matrix from RFC 0001 §16: every
+// non-public destination must be denied for internet-only sandboxes.
 func TestInternetOnlyEscapeMatrix(t *testing.T) {
 	p, _ := NewPolicy(InternetOnly, nil, nil, false)
 	denied := []string{
