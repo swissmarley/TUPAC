@@ -208,7 +208,14 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 	cancel2()
 	if err != nil {
 		ac2.Close()
+		step("agent unreachable after boot; collecting diagnostics")
 		diag := sealDiagnostics(ctx, dial, opt)
+		diag += e.sealRestartAgent(ctx, d, sb, dial, opt)
+		if lt, ok := d.(driver.LogTailer); ok {
+			if t := strings.TrimSpace(lt.LogTail(sb, 3000)); t != "" {
+				diag += "\n--- tupac-vmm log (tail) ---\n" + t
+			}
+		}
 		_ = d.Stop(ctx, sb, true)
 		return image.Image{}, fmt.Errorf("seal: the agent did not start at boot within %v (compute.macos.boot_timeout): %w%s", bootTimeout, err, diag)
 	}
@@ -375,20 +382,60 @@ func (e *Engine) sealShutdown(ctx context.Context, d driver.Driver, sb *sandbox.
 	return d.Stop(ctx, sb, false) // no-op once the VM has exited
 }
 
-// sealDiagnostics logs in over SSH and reports why the agent did not start at boot.
+// sealDiagnostics logs in over SSH and reports why the agent did not start at boot: the
+// installed files, the agent process, launchd's and Background Task Management's view of
+// the service, the agent's log and what the system log says about it.
 func sealDiagnostics(ctx context.Context, dial func(context.Context) (net.Conn, error), opt SealOptions) string {
 	c, err := dialSSH(ctx, dial, "guest", opt.SSHUser, opt.SSHPassword, 2*time.Minute)
 	if err != nil {
 		return "\n(could not log in over SSH to collect diagnostics: " + err.Error() + ")"
 	}
 	defer c.Close()
+	root := strings.Join([]string{
+		"echo \"--- clock\"; date; sysctl -n kern.boottime",
+		"echo \"--- process\"; pgrep -lf tupac-agent || echo \"(no tupac-agent process)\"",
+		"echo \"--- launchd\"; launchctl print system/dev.tupac.agent 2>&1 | head -40",
+		"launchctl print-disabled system 2>&1 | grep -i tupac",
+		"echo \"--- background items\"; sfltool dumpbtm 2>&1 | grep -i -B4 -A14 tupac | head -60",
+		"echo \"--- agent log\"; tail -40 /var/log/tupac-agent.log 2>&1",
+		"echo \"--- system log\"; log show --last 15m --style compact --predicate \"eventMessage CONTAINS[c] \\\"tupac\\\"\" 2>&1 | tail -40",
+	}, "; ")
 	cmd := "ls -l " + guestmacos.AgentInstallPath + " " + guestmacos.LaunchDaemonPath + " 2>&1; " +
-		"sudo -S -p '' sh -c 'launchctl print system/dev.tupac.agent 2>&1 | head -40; echo ---; tail -40 /var/log/tupac-agent.log 2>&1'"
+		"sudo -S -p '' sh -c '" + root + "'"
 	out, err := sshOutput(c, cmd, strings.NewReader(opt.SSHPassword+"\n"))
 	if err != nil && out == "" {
 		return "\n(diagnostics over SSH failed: " + err.Error() + ")"
 	}
 	return "\n--- guest diagnostics ---\n" + out
+}
+
+// sealRestartAgent (re)starts the agent by hand after a failed boot check and tries vsock
+// again, to tell a service launchd did not keep from an agent the host cannot reach.
+func (e *Engine) sealRestartAgent(ctx context.Context, d driver.Driver, sb *sandbox.Sandbox, dial func(context.Context) (net.Conn, error), opt SealOptions) string {
+	c, err := dialSSH(ctx, dial, "guest", opt.SSHUser, opt.SSHPassword, time.Minute)
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	root := "launchctl bootstrap system " + guestmacos.LaunchDaemonPath + " 2>&1; " +
+		"launchctl kickstart -k system/dev.tupac.agent 2>&1; sleep 2; pgrep -lf tupac-agent"
+	out, _ := sshOutput(c, "sudo -S -p '' sh -c '"+root+"'", strings.NewReader(opt.SSHPassword+"\n"))
+	report := "\n--- agent restarted by hand ---\n" + strings.TrimSpace(out)
+	ac, err := d.Agent(sb)
+	if err != nil {
+		return report + "\nvsock after restart: " + err.Error()
+	}
+	defer ac.Close()
+	rctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	info, err := ac.WaitReady(rctx)
+	cancel()
+	if err != nil {
+		report += "\nvsock after restart: still unreachable: " + err.Error()
+	} else {
+		report += "\nvsock after restart: reachable (agent " + info.AgentVersion + ")"
+	}
+	tail, _ := sshOutput(c, "tail -8 /var/log/tupac-agent.log", nil)
+	return report + "\n" + strings.TrimSpace(tail)
 }
 
 func sshOutput(c *ssh.Client, cmd string, stdin io.Reader) (string, error) {

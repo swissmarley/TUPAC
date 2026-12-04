@@ -57,7 +57,8 @@ func (s *Server) Serve(l net.Listener) error {
 		grpc.MaxSendMsgSize(8<<20),
 	)
 	agentv1.RegisterAgentServer(gs, s)
-	s.Log.Info("agent serving", "addr", l.Addr().String(), "version", version.Version)
+	s.Log.Info("agent serving", "addr", l.Addr().String(), "version", version.Version,
+		"uptime", time.Since(s.bootTime).Round(time.Second).String())
 	return gs.Serve(l)
 }
 

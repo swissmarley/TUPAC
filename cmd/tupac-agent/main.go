@@ -7,7 +7,11 @@ package main
 import (
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/signal"
+	"runtime"
+	"syscall"
 
 	"github.com/swissmarley/tupac/internal/agent"
 	"github.com/swissmarley/tupac/internal/logging"
@@ -16,6 +20,7 @@ import (
 
 func main() {
 	log := logging.New(os.Stderr, "json", os.Getenv("TUPAC_LOG_LEVEL")).With("component", "agent")
+	slog.SetDefault(log)
 
 	// As PID 1 the kernel starts us with no arguments.
 	if os.Getpid() == 1 && (len(os.Args) < 2 || os.Args[1] == "init") {
@@ -36,6 +41,17 @@ func main() {
 		listen := fs.String("listen", "vsock:1024", "listen address: vsock:<port> | unix:<path> | tcp:<host:port>")
 		supervised := fs.Bool("supervised", false, "running under the TUPAC init supervisor")
 		_ = fs.Parse(os.Args[2:])
+		if runtime.GOOS == "darwin" {
+			// Record why launchd (or anything else) stopped the agent: the log is the only
+			// trace left in a macOS guest.
+			sigs := make(chan os.Signal, 1)
+			signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+			go func() {
+				sig := <-sigs
+				log.Info("signal received; exiting", "signal", sig.String())
+				os.Exit(0)
+			}()
+		}
 		l, err := agent.Listen(*listen)
 		if err != nil {
 			log.Error("listen failed", "err", err)

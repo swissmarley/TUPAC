@@ -536,6 +536,11 @@ func (d *Driver) Agent(sb *sandbox.Sandbox) (*agentclient.Client, error) {
 	return agentclient.Dial(d.paths(sb).Agent)
 }
 
+// LogTail implements driver.LogTailer: the last n bytes of the VM's tupac-vmm log.
+func (d *Driver) LogTail(sb *sandbox.Sandbox, n int64) string {
+	return tailFile(d.paths(sb).Log, n)
+}
+
 // LastExit implements driver.ExitInspector.
 func (d *Driver) LastExit(sb *sandbox.Sandbox) (int, string, bool) {
 	ex, err := vmm.ReadExit(d.paths(sb).Exit)

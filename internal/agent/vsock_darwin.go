@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -15,7 +14,8 @@ import (
 // macOS guests expose virtio-vsock through AF_VSOCK (see <sys/vsock.h>). Neither x/sys/unix
 // nor the net package know this family on darwin (net.FileListener/FileConn reject it and
 // syscall.Accept closes the fd when it cannot parse the peer address), so this file issues
-// bind/listen/accept directly and wraps accepted descriptors in *os.File.
+// bind/listen/accept directly (accepting through pollListener) and wraps accepted
+// descriptors in *os.File.
 const (
 	afVsock      = 40
 	vmaddrCIDAny = 0xFFFFFFFF
@@ -35,72 +35,40 @@ type vsockAddr struct{ port uint32 }
 func (a vsockAddr) Network() string { return "vsock" }
 func (a vsockAddr) String() string  { return fmt.Sprintf("vsock:%d", a.port) }
 
-type vsockListener struct {
-	fd     int
-	port   uint32
-	once   sync.Once
-	closed chan struct{}
-}
+// rebindAfter is how long the listener waits for its first connection before re-creating
+// the socket (see pollListener). The host retries every few hundred milliseconds while it
+// waits for the agent, so a working listener is reached long before this.
+const rebindAfter = 15 * time.Second
 
 func listenVsock(port uint32) (net.Listener, error) {
-	fd, err := syscall.Socket(afVsock, syscall.SOCK_STREAM, 0)
-	if err != nil {
-		return nil, fmt.Errorf("agent: vsock socket: %w", err)
+	listen := func() (int, error) {
+		fd, err := syscall.Socket(afVsock, syscall.SOCK_STREAM, 0)
+		if err != nil {
+			return -1, fmt.Errorf("agent: vsock socket: %w", err)
+		}
+		syscall.CloseOnExec(fd)
+		sa := sockaddrVM{Len: uint8(unsafe.Sizeof(sockaddrVM{})), Family: afVsock, Port: port, CID: vmaddrCIDAny}
+		if _, _, e := syscall.Syscall(syscall.SYS_BIND, uintptr(fd), uintptr(unsafe.Pointer(&sa)), unsafe.Sizeof(sa)); e != 0 {
+			syscall.Close(fd)
+			return -1, fmt.Errorf("agent: vsock bind port %d: %w", port, e)
+		}
+		if err := syscall.Listen(fd, 128); err != nil {
+			syscall.Close(fd)
+			return -1, fmt.Errorf("agent: vsock listen: %w", err)
+		}
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			syscall.Close(fd)
+			return -1, err
+		}
+		return fd, nil
 	}
-	syscall.CloseOnExec(fd)
-	sa := sockaddrVM{Len: uint8(unsafe.Sizeof(sockaddrVM{})), Family: afVsock, Port: port, CID: vmaddrCIDAny}
-	if _, _, e := syscall.Syscall(syscall.SYS_BIND, uintptr(fd), uintptr(unsafe.Pointer(&sa)), unsafe.Sizeof(sa)); e != 0 {
-		syscall.Close(fd)
-		return nil, fmt.Errorf("agent: vsock bind port %d: %w", port, e)
-	}
-	if err := syscall.Listen(fd, 128); err != nil {
-		syscall.Close(fd)
-		return nil, fmt.Errorf("agent: vsock listen: %w", err)
-	}
-	return &vsockListener{fd: fd, port: port, closed: make(chan struct{})}, nil
-}
-
-func (l *vsockListener) Accept() (net.Conn, error) {
-	for {
-		// Blocking accept(2) without a sockaddr buffer.
-		nfd, _, e := syscall.Syscall(syscall.SYS_ACCEPT, uintptr(l.fd), 0, 0)
-		select {
-		case <-l.closed:
-			if e == 0 {
-				syscall.Close(int(nfd))
-			}
-			return nil, net.ErrClosed
-		default:
-		}
-		if e == syscall.EINTR || e == syscall.ECONNABORTED {
-			continue
-		}
-		if e != 0 {
-			return nil, fmt.Errorf("agent: vsock accept: %w", e)
-		}
-		syscall.CloseOnExec(int(nfd))
-		if err := syscall.SetNonblock(int(nfd), true); err != nil {
-			syscall.Close(int(nfd))
-			return nil, err
-		}
+	wrap := func(fd int) (net.Conn, error) {
 		// A non-blocking fd passed to os.NewFile is registered with the runtime poller, so
 		// reads, writes and deadlines integrate with goroutine scheduling.
-		f := os.NewFile(nfd, "vsock-conn")
-		return &vsockConn{File: f, local: vsockAddr{l.port}}, nil
+		return &vsockConn{File: os.NewFile(uintptr(fd), "vsock-conn"), local: vsockAddr{port}}, nil
 	}
+	return newPollListener(vsockAddr{port}, listen, wrap, rebindAfter, nil)
 }
-
-func (l *vsockListener) Close() error {
-	var err error
-	l.once.Do(func() {
-		close(l.closed)
-		_ = syscall.Shutdown(l.fd, syscall.SHUT_RDWR)
-		err = syscall.Close(l.fd)
-	})
-	return err
-}
-
-func (l *vsockListener) Addr() net.Addr { return vsockAddr{l.port} }
 
 type vsockConn struct {
 	*os.File
