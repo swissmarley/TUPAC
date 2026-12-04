@@ -176,6 +176,7 @@ func TestSealMacOSOverNetstack(t *testing.T) {
 	var steps []string
 	img, err := h.e.SealMacOS(ctxT(t), h.macos, "local/macos-15-sealed:latest", SealOptions{
 		AgentBinary: agent,
+		StableFor:   300 * time.Millisecond,
 		LeasesFile:  filepath.Join(t.TempDir(), "no-such-leases-file"), // must not be needed
 		Progress:    func(s string) { steps = append(steps, s) },
 	})
@@ -199,6 +200,9 @@ func TestSealMacOSOverNetstack(t *testing.T) {
 	joined := strings.Join(steps, " | ")
 	if strings.Contains(joined, "DHCP lease") || !strings.Contains(joined, "sandbox network") {
 		t.Fatalf("seal must use the netstack, steps: %s", joined)
+	}
+	if !strings.Contains(joined, "Tart guest agent off") || !strings.Contains(joined, "macOS stayed up") {
+		t.Fatalf("seal must prepare the image and check that macOS stays up, steps: %s", joined)
 	}
 	if !strings.Contains(joined, "agent started at boot") {
 		t.Fatalf("seal must verify the agent starts at boot, steps: %s", joined)

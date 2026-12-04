@@ -37,7 +37,10 @@ type SealOptions struct {
 	SSHPassword string
 	// LeasesFile is the vmnet DHCP lease database (default /var/db/dhcpd_leases).
 	LeasesFile string
-	Progress   func(step string)
+	// StableFor is how long the verification boot must run without the guest restarting on
+	// its own (default 2 minutes).
+	StableFor time.Duration
+	Progress  func(step string)
 }
 
 // SealMacOS boots a freshly imported macOS image once, installs tupac-agent as a
@@ -169,6 +172,10 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 	if err := sshRun(client, "sudo -S -p '' sh -c '"+install+"'", strings.NewReader(opt.SSHPassword+"\n")); err != nil {
 		return image.Image{}, fmt.Errorf("seal: install agent: %w", err)
 	}
+	step("preparing the image for sandboxes (Tart guest agent off, automatic macOS updates off)")
+	if err := sshRun(client, "sudo -S -p '' sh -c '"+sealPrepareScript()+"'", strings.NewReader(opt.SSHPassword+"\n")); err != nil {
+		return image.Image{}, fmt.Errorf("seal: prepare image: %w", err)
+	}
 
 	step("verifying agent over vsock")
 	ac, err := d.Agent(sb)
@@ -204,7 +211,7 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 		bootTimeout = 10 * time.Minute
 	}
 	actx2, cancel2 := context.WithTimeout(ctx, bootTimeout)
-	_, err = ac2.WaitReady(actx2)
+	info2, err := ac2.WaitReady(actx2)
 	cancel2()
 	if err != nil {
 		ac2.Close()
@@ -219,7 +226,21 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 		_ = d.Stop(ctx, sb, true)
 		return image.Image{}, fmt.Errorf("seal: the agent did not start at boot within %v (compute.macos.boot_timeout): %w%s", bootTimeout, err, diag)
 	}
-	step("agent started at boot; shutting down")
+	// A guest that restarts by itself a little later (a pending macOS update, a service of
+	// the base image) would leave every sandbox of this image without an agent: watch it.
+	stableFor := opt.StableFor
+	if stableFor <= 0 {
+		stableFor = 2 * time.Minute
+	}
+	step(fmt.Sprintf("agent started at boot; checking that macOS stays up for %v", stableFor))
+	if err := sealWatchStable(ctx, ac2, info2.BootTimeUnix, stableFor); err != nil {
+		ac2.Close()
+		step("macOS did not stay up; collecting diagnostics")
+		diag := sealDiagnostics(ctx, dial, opt)
+		_ = d.Stop(ctx, sb, true)
+		return image.Image{}, fmt.Errorf("seal: %w; sandboxes of this image would not reach their agent%s", err, diag)
+	}
+	step("macOS stayed up; shutting down")
 	if err := e.sealShutdown(ctx, d, sb, ac2); err != nil {
 		return image.Image{}, err
 	}
@@ -392,7 +413,8 @@ func (e *Engine) sealShutdown(ctx context.Context, d driver.Driver, sb *sandbox.
 // installed files, the agent process, launchd's and Background Task Management's view of
 // the service, the agent's log and what the system log says about it.
 func sealDiagnostics(ctx context.Context, dial func(context.Context) (net.Conn, error), opt SealOptions) string {
-	c, err := dialSSH(ctx, dial, "guest", opt.SSHUser, opt.SSHPassword, 2*time.Minute)
+	// The guest may be in the middle of a restart: give it time to come back.
+	c, err := dialSSH(ctx, dial, "guest", opt.SSHUser, opt.SSHPassword, 6*time.Minute)
 	if err != nil {
 		return "\n(could not log in over SSH to collect diagnostics: " + err.Error() + ")"
 	}
@@ -411,6 +433,9 @@ func sealDiagnostics(ctx context.Context, dial func(context.Context) (net.Conn, 
 // sh -c '…', so it must not contain single quotes).
 func sealDiagScript() string {
 	return strings.Join([]string{
+		// Who restarted or shut the guest down, from launchd's own log (first: the guest may
+		// restart again while the rest runs).
+		"echo \"--- restarts and shutdowns (launchd)\"; cat /var/log/com.apple.xpc.launchd/launchd.log* 2>/dev/null | grep -i -E \"initiat|reboot|halt|userspace\" | grep -v \"exited due to\" | tail -30",
 		"echo \"--- clock\"; date; sysctl -n kern.boottime",
 		"echo \"--- process\"; pgrep -lf tupac-agent || echo \"(no tupac-agent process)\"",
 		"echo \"--- launchd\"; launchctl print system/dev.tupac.agent 2>&1 | head -40",
@@ -424,6 +449,62 @@ func sealDiagScript() string {
 		"echo \"--- crash reports\"; ls -lt /Library/Logs/DiagnosticReports 2>&1 | head -10",
 		"f=$(ls -t /Library/Logs/DiagnosticReports/*.panic 2>/dev/null | head -1); if [ -n \"$f\" ]; then echo \"== $f\"; head -c 2500 \"$f\"; echo; fi",
 	}, "; ")
+}
+
+// sealPrepareScript is run as root over SSH during the seal (inside sh -c '…', so it must not
+// contain single quotes). It turns off what must not act inside TUPAC sandboxes:
+//   - Tart's guest agent and daemon: TUPAC's agent replaces them, and they expect Tart on
+//     the host side.
+//   - automatic macOS updates: sandboxes usually have no internet, so an update that is
+//     scheduled or staged would retry, and restart the guest, at every boot.
+//
+// The disabled launchd files are kept in /Library/TUPAC/disabled.
+func sealPrepareScript() string {
+	return strings.Join([]string{
+		"mkdir -p /Library/TUPAC/disabled",
+		"for p in /Library/LaunchDaemons/org.cirruslabs.tart-guest-daemon.plist /Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist; do " +
+			"if [ -f \"$p\" ]; then launchctl bootout system \"$p\" >/dev/null 2>&1; mv -f \"$p\" /Library/TUPAC/disabled/; fi; done",
+		"softwareupdate --schedule off >/dev/null 2>&1",
+		"for k in AutomaticCheckEnabled AutomaticDownload AutomaticallyInstallMacOSUpdates CriticalUpdateInstall ConfigDataInstall; do " +
+			"defaults write /Library/Preferences/com.apple.SoftwareUpdate \"$k\" -bool false; done",
+		"defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false",
+		"true",
+	}, "; ")
+}
+
+// sealWatchStable keeps the verification boot running for window and fails if the guest
+// restarts or shuts down on its own meanwhile: its agent then stops answering, or answers
+// with a different boot time.
+func sealWatchStable(ctx context.Context, ac *agentclient.Client, boot int64, window time.Duration) error {
+	interval := 5 * time.Second
+	if window/4 < interval {
+		interval = window / 4
+	}
+	start := time.Now()
+	misses := 0
+	for time.Since(start) < window {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		info, err := ac.API.Info(cctx, &agentv1.InfoRequest{})
+		cancel()
+		if err != nil {
+			if misses++; misses >= 3 {
+				return fmt.Errorf("macOS restarted or shut down by itself %v after the agent started (the agent stopped answering: %v)",
+					time.Since(start).Round(time.Second), err)
+			}
+			continue
+		}
+		misses = 0
+		if info.BootTimeUnix != boot {
+			return fmt.Errorf("macOS restarted by itself %v after the agent started (boot time %s, then %s)",
+				time.Since(start).Round(time.Second), time.Unix(boot, 0).UTC().Format(time.RFC3339), time.Unix(info.BootTimeUnix, 0).UTC().Format(time.RFC3339))
+		}
+	}
+	return nil
 }
 
 // sealRestartAgent (re)starts the agent by hand after a failed boot check and tries vsock
