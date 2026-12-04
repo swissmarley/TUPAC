@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -349,7 +350,8 @@ func waitSocket(ctx context.Context, path string, rec vmm.Record) error {
 	}
 }
 
-// startFailure kills a half-started VMM and translates its exit status into an error.
+// startFailure kills a half-started VMM and translates its exit status into an error. For a
+// macOS sandbox that never ran, it adds what the guest's own logs say (see postmortem.go).
 func (d *Driver) startFailure(sb *sandbox.Sandbox, rec vmm.Record, cause error) error {
 	p := d.paths(sb)
 	_ = vmm.Terminate(rec, 3*time.Second)
@@ -358,10 +360,41 @@ func (d *Driver) startFailure(sb *sandbox.Sandbox, rec vmm.Record, cause error) 
 		if ex.Code == vmm.ExitVMLimit {
 			return fmt.Errorf("%w: %s", driver.ErrVMLimit, ex.Message)
 		}
-		return fmt.Errorf("start %s: %w (vmm exit %d %s: %s)", sb.ID, cause, ex.Code, ex.Reason, ex.Message)
+		return fmt.Errorf("start %s: %w (vmm exit %d %s: %s)%s", sb.ID, cause, ex.Code, ex.Reason, ex.Message, d.guestReport(sb, rec))
 	}
 	tail := tailFile(p.Log, 2048)
-	return fmt.Errorf("start %s: %w\nvmm log tail:\n%s", sb.ID, cause, tail)
+	return fmt.Errorf("start %s: %w\nvmm log tail:\n%s%s", sb.ID, cause, tail, d.guestReport(sb, rec))
+}
+
+// guestReport describes, for a macOS sandbox that never reached running, the other macOS VMs
+// running at the time and what the guest's disk says about the failed boot. A sandbox that
+// ran, or was created from a snapshot of one that did, may hold disk content written by its
+// workload: its disk is never attached on the host.
+func (d *Driver) guestReport(sb *sandbox.Sandbox, rec vmm.Record) string {
+	if d.GuestOS != sandbox.MacOS || sb.ObservedGen != 0 || (sb.Spec.Source != nil && sb.Spec.Source.Snapshot != "") {
+		return ""
+	}
+	var b strings.Builder
+	var others []string
+	if live, err := LiveRecords(d.RuntimeDir); err == nil {
+		for id, r := range live {
+			if id != sb.ID && r.OS == string(sandbox.MacOS) {
+				others = append(others, id)
+			}
+		}
+	}
+	sort.Strings(others)
+	if len(others) == 0 {
+		b.WriteString("\nother macOS VMs running: none\n")
+	} else {
+		fmt.Fprintf(&b, "\nother macOS VMs running: %s\n", strings.Join(others, ", "))
+	}
+	since := rec.SpawnedAt
+	if since.IsZero() {
+		since = time.Now().Add(-d.BootTimeout)
+	}
+	b.WriteString(postMortem(context.Background(), filepath.Join(d.sbDir(sb), "disk.img"), since))
+	return b.String()
 }
 
 func tailFile(path string, n int64) string {
