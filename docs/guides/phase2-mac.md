@@ -51,9 +51,10 @@ tupac sandbox sleep a1 && tupac sandbox start a1          # save/restore memory
 tupac sandbox rm a1
 ```
 
-Network profiles in Phase 2: `bridge` (trusted VZ NAT) and `isolated` (no NIC).
-`internet-only` is **refused** until the Phase 4 netstack can actually block your LAN; set
-`network.allow_unenforced = true` only if you understand that it then behaves like `bridge`.
+Network profiles: `internet-only` (default: public internet only, never your LAN or the Mac),
+`bridge` (everything the Mac can reach; trusted workloads) and `isolated` (none). They are
+enforced by TUPAC's netstack; with `network.mode = "nat"` only `bridge` and `isolated` are
+available (see [networking](networking.md)).
 
 ## 4. macOS VMs
 

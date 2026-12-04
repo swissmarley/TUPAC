@@ -272,6 +272,38 @@ func TestAdoptionAfterWorkerRestartAndCrashDetection(t *testing.T) {
 	}
 }
 
+// A boot that fails stops its VM and then works out why (a macOS post-mortem can take a
+// while). Recovery running meanwhile must not report the stopped VM as lost: the failing
+// boot records the real reason.
+func TestRecoverLeavesBootsInProgressAlone(t *testing.T) {
+	h := newHarness(t)
+	ctx := ctxT(t)
+	sb, err := h.e.Create(ctx, linuxSpec(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec vmm.Record
+	if err := vmm.ReadJSON(vmm.RuntimePaths(h.cfg.Server.RuntimeDir, sb.ID).Record, &rec); err != nil {
+		t.Fatal(err)
+	}
+	syscall.Kill(rec.PID, syscall.SIGKILL)
+	for i := 0; i < 50 && vmm.Identify(rec) == nil; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	h.e.booting.Store(sb.ID, true)
+	rep, err := h.e.Recover(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.e.Get(sb.ID); len(rep.Crashed) != 0 || got.State == sandbox.Error {
+		t.Fatalf("recovery took over a boot in progress: %+v, state %s %q", rep, got.State, got.StateReason)
+	}
+	h.e.booting.Delete(sb.ID)
+	if rep, err = h.e.Recover(ctx); err != nil || len(rep.Crashed) != 1 {
+		t.Fatalf("once no boot owns it, the lost VM must be detected: %+v %v", rep, err)
+	}
+}
+
 func TestMacOSTwoSlotRuleQueueAndRelease(t *testing.T) {
 	h := newHarness(t)
 	ctx := ctxT(t)
