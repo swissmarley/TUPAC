@@ -76,7 +76,11 @@ time to prove the agent starts on its own and that macOS then stays up for two m
 not, the error includes who restarted the guest according to launchd, the agent log and
 `launchctl` state, collected over SSH) and registers a new image. macOS boots are
 bounded by `[compute.macos] boot_timeout` (default 10 minutes; first boots of a clone and
-external hard disks are slow). Sealed sandboxes need neither SSH nor networking.
+external hard disks are slow). Sealed sandboxes need neither SSH nor networking. When a macOS
+sandbox fails its first boot, its error (`tupac sandbox get`) lists the other macOS VMs running
+at the time and what the guest's own logs say (launchd restarts and shutdowns, the agent log,
+crash and shutdown reports), read from its disk attached read-only on the host. Disks of
+sandboxes that already ran, or were made from a snapshot, are never attached on the host.
 The macOS SLA governs how you may use those images; review it for your use case.
 
 Try the 2-slot rule. Memory is checked before slots: guests get the host's RAM minus a reserve
