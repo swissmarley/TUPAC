@@ -73,6 +73,11 @@ type ExitInspector interface {
 	LastExit(sb *sandbox.Sandbox) (code int, reason string, ok bool)
 }
 
+// LogTailer is implemented by drivers that keep a per-VM log (tupac-vmm's).
+type LogTailer interface {
+	LogTail(sb *sandbox.Sandbox, n int64) string
+}
+
 // ErrVMLimit is returned when Apple's concurrent macOS VM limit was hit at start
 // (layer 3 of the slot enforcement: the platform itself).
 var ErrVMLimit = errors.New("driver: the host refused to start another macOS VM (system limit reached)")
