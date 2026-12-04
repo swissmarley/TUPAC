@@ -94,7 +94,9 @@ func (s *Session) readLoop() {
 	for {
 		_, data, err := s.c.Read(s.ctx)
 		if err != nil {
-			if websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+			// Keep an error the server already explained (a control "error" message comes
+			// before its close frame), rather than the bare close frame.
+			if s.err == nil && websocket.CloseStatus(err) != websocket.StatusNormalClosure {
 				s.err = err
 			}
 			return

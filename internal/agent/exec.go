@@ -280,13 +280,15 @@ func (s *Server) buildCmd(start *agentv1.ExecStart) (*exec.Cmd, error) {
 		uid, _ := strconv.ParseUint(u.Uid, 10, 32)
 		gid, _ := strconv.ParseUint(u.Gid, 10, 32)
 		cred := &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
+		var groups []uint32
 		if gids, err := u.GroupIds(); err == nil {
 			for _, g := range gids {
 				if n, err := strconv.ParseUint(g, 10, 32); err == nil {
-					cred.Groups = append(cred.Groups, uint32(n))
+					groups = append(groups, uint32(n))
 				}
 			}
 		}
+		cred.Groups = supplementaryGroups(uint32(gid), groups, maxGroups)
 		if uint32(uid) != uint32(os.Getuid()) {
 			cmd.SysProcAttr.Credential = cred
 		}

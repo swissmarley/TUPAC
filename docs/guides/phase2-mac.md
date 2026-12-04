@@ -79,14 +79,21 @@ bounded by `[compute.macos] boot_timeout` (default 10 minutes; first boots of a 
 external hard disks are slow). Sealed sandboxes need neither SSH nor networking.
 The macOS SLA governs how you may use those images; review it for your use case.
 
-Try the 2-slot rule:
+Try the 2-slot rule. Memory is checked before slots: guests get the host's RAM minus a reserve
+of max(`[resources] memory_reserve`, 20% of RAM), 12.5 GiB on a 16 GB Mac. Two 8 GiB macOS
+sandboxes do not fit there (the second gets HTTP 429 `capacity/memory-exhausted`), so on
+16 GB use 4 GiB each:
 
 ```sh
-tupac sandbox create --image macos-15-tupac            # 2nd: ok
-tupac sandbox create --image macos-15-tupac            # 3rd: HTTP 429 macos-slots-exhausted
-tupac sandbox create --image macos-15-tupac --queue    # queued until a slot frees
-tupac sandbox sleep mac1                               # frees the slot -> queued one starts
+tupac sandbox sleep mac1                                                       # frees its slot and memory
+tupac sandbox create --image macos-15-tupac --memory 4GiB --name mac2          # 1st slot
+tupac sandbox create --image macos-15-tupac --memory 4GiB --name mac3          # 2nd slot
+tupac sandbox create --image macos-15-tupac --memory 4GiB                      # HTTP 429 macos-slots-exhausted
+tupac sandbox create --image macos-15-tupac --memory 4GiB --name mac4 --queue  # queued until a slot frees
+tupac sandbox sleep mac2                                                       # frees a slot -> mac4 starts
 ```
+
+Shells and commands can run as a guest account: `tupac sandbox ssh mac1 -u admin`.
 
 ## 5. Crash recovery
 

@@ -296,6 +296,14 @@ func TestSandboxLifecycleExecFilesOverAPI(t *testing.T) {
 	if m, err := s.Wait(); err != nil || m.ExitCode != 0 || !strings.Contains(to.String(), "33 77") {
 		t.Fatalf("tty ws %+v %q %v", m, to.String(), err)
 	}
+	// A command that cannot start reports why, not just that the connection closed.
+	s, err = c.ExecInteractive(ctx(t), sb.ID, client.SessionOptions{Command: "true", User: "no-such-user-tupac"}, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Wait(); err == nil || !strings.Contains(err.Error(), `user "no-such-user-tupac"`) {
+		t.Fatalf("ws exec as an unknown user: %v, want the agent's reason", err)
+	}
 
 	// Files.
 	dir := t.TempDir()
