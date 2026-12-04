@@ -152,11 +152,13 @@ TUPAC is built to survive crashes of any of its parts:
 
 - **tupacd crashes or restarts:** VMs keep running in their `tupac-vmm` processes. On start,
   tupacd re-adopts them and re-attaches their networks; traffic resumes.
-- **A VM process dies:** within 2 minutes the sandbox goes to `error` with `vmm_lost` or
-  `vmm_exited: <reason>`, and its resources and macOS slot are released. Start it again with
+- **A VM process dies:** within about 5 seconds the sandbox goes to `error` with `vmm_lost` or
+  `vmm_exited: <reason>`, and its resources and macOS slot are released. A sandbox with a
+  [restart policy](sandboxes.md#restart-policy) is restarted; start any other one again with
   `tupac sandbox start`.
-- **The Mac reboots:** sandboxes that were running are reported as `error` (usually
-  `vmm_lost`).
+- **The Mac reboots:** sandboxes that were running are reported as `stopped` (their guests
+  were shut down with the Mac) or `error` (`vmm_lost`, if they were killed). Those with a
+  restart policy that asks for it are started again when tupacd starts.
   Sleeping and stopped sandboxes are unaffected, since their memory and disks are on disk.
 - **Leftovers:** stray `tupac-vmm` processes without a sandbox are stopped, orphaned sandbox
   directories go to the trash, and interrupted deletions are finished.

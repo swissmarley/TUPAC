@@ -323,7 +323,7 @@ stateDiagram-v2
   starting --> running: agent handshake OK
   running --> stopping: stop / TTL / delete
   stopping --> stopped: VM exited
-  stopped --> starting: start
+  stopped --> starting: start / restartPolicy always
   running --> snapshotting: snapshot
   snapshotting --> running: done
   running --> sleeping: auto-sleep / sleep (state saved to disk)
@@ -333,6 +333,7 @@ stateDiagram-v2
   restoring --> starting: disk + state swapped
   provisioning --> error
   starting --> error: boot timeout / VZ error
+  running --> stopped: guest shut down
   running --> error: VM crashed
   error --> starting: restartPolicy / manual start
   running --> destroying: delete

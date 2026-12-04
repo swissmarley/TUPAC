@@ -540,6 +540,8 @@ func (e *Engine) boot(ctx context.Context, sb *sandbox.Sandbox, img image.Image,
 		}
 		sb.ObservedGen = sb.Generation
 		sb.LastActivity = e.Now().UTC()
+		sb.StartedAt = sb.LastActivity
+		sb.Restarts.LastError = ""
 		e.Log.Info("sandbox running", "sandbox", sb.ID, "os", sb.Spec.OS, "boot", e.Now().Sub(t0).Round(time.Millisecond), "ip", sb.GuestIP)
 		return e.save(sb)
 	})
@@ -647,6 +649,7 @@ func (e *Engine) admitStart(ctx context.Context, idOrName string) (*sandbox.Sand
 			return sandbox.ErrState(err)
 		}
 		sb.DesiredState = sandbox.Running
+		sb.Restarts.NextAt = time.Time{} // started now, whoever asked
 		return e.save(sb)
 	})
 	return sb, img, resume, err
@@ -663,13 +666,27 @@ func (e *Engine) Stop(ctx context.Context, idOrName string, force bool) (*sandbo
 		return nil, err
 	}
 	if err := e.locked(func() error {
-		if sb.State == sandbox.Stopped || sb.State == sandbox.Sleeping {
+		if cur, err := e.Store.GetSandbox(sb.ID); err == nil {
+			*sb = *cur
+		}
+		switch sb.State {
+		case sandbox.Sleeping:
 			return nil
+		case sandbox.Stopped, sandbox.Error:
+			// No VM: settle on stopped, and cancel any pending automatic restart.
+			if sb.State == sandbox.Stopped && sb.DesiredState == sandbox.Stopped && sb.Restarts.NextAt.IsZero() {
+				return nil
+			}
+			if sb.State == sandbox.Error {
+				_ = sb.Transition(sandbox.Stopped, "", e.Now().UTC())
+			}
+			sb.DesiredState, sb.Restarts.NextAt = sandbox.Stopped, time.Time{}
+			return e.save(sb)
 		}
 		if err := sb.Transition(sandbox.Stopping, "", e.Now().UTC()); err != nil {
 			return sandbox.ErrState(err)
 		}
-		sb.DesiredState = sandbox.Stopped
+		sb.DesiredState, sb.Restarts.NextAt = sandbox.Stopped, time.Time{}
 		return e.save(sb)
 	}); err != nil {
 		return nil, err

@@ -167,6 +167,7 @@ type prefix with `?type=`.
 | Type | When |
 |---|---|
 | `sandbox.<state>` | every state change (`sandbox.running`, `sandbox.error`, …) |
+| `sandbox.restart` | the [restart policy](sandboxes.md#restart-policy) restarts a sandbox |
 | `snapshot.created`, `.restored`, `.deleted` | snapshots |
 | `preview.created`, `.deleted` | previews |
 | `sandbox.egress.updated` | egress rules changed |

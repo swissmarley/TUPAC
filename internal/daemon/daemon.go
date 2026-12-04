@@ -345,6 +345,11 @@ func every(ctx context.Context, wg *sync.WaitGroup, interval time.Duration, fn f
 // startLoops runs periodic maintenance (RFC 0001 §9.5).
 func (d *Daemon) startLoops(ctx context.Context, wg *sync.WaitGroup) {
 	e := d.Engine
+	// VMs that end on their own are noticed within seconds, so restart policies act promptly.
+	every(ctx, wg, 5*time.Second, func(ctx context.Context) {
+		e.CheckExits(ctx)
+		e.RestartDue(ctx)
+	})
 	every(ctx, wg, 30*time.Second, func(ctx context.Context) {
 		destroyed, slept := e.ReapExpired(ctx)
 		if len(destroyed)+len(slept) > 0 {

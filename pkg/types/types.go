@@ -192,6 +192,18 @@ type Sandbox struct {
 	UpdatedAt      time.Time         `json:"updatedAt"`
 	ExpiresAt      *time.Time        `json:"expiresAt,omitempty"`
 	LastActivityAt *time.Time        `json:"lastActivityAt,omitempty"`
+	StartedAt      *time.Time        `json:"startedAt,omitempty"`
+	// Restarts is set once the restart policy has acted on the sandbox.
+	Restarts *RestartStatus `json:"restarts,omitempty"`
+}
+
+// RestartStatus reports automatic restarts (lifecycle.restartPolicy).
+type RestartStatus struct {
+	Count int `json:"count"`
+	// NextAt is when the next automatic restart is due.
+	NextAt *time.Time `json:"nextAt,omitempty"`
+	// LastError is why the last automatic restart failed, if it did.
+	LastError string `json:"lastError,omitempty"`
 }
 
 // SandboxList is a page of sandboxes.

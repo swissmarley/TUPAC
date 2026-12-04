@@ -33,6 +33,8 @@ type Server struct {
 	// the agent on a real host, where neither must ever touch the machine).
 	PowerOff    func(reboot bool) error
 	SetHostname func(name string) error
+	// ApplyMounts overrides how Configure mounts directory shares and sets up Rosetta.
+	ApplyMounts func(mounts []*agentv1.ShareMount, rosettaTag string) error
 	bootTime    time.Time
 
 	mu          sync.RWMutex
@@ -95,6 +97,15 @@ func (s *Server) Configure(_ context.Context, req *agentv1.ConfigureRequest) (*a
 			s.Log.Warn("set hostname failed", "err", err)
 		}
 	}
+	if len(req.Mounts) > 0 || req.RosettaTag != "" {
+		apply := s.ApplyMounts
+		if apply == nil {
+			apply = applyMounts
+		}
+		if err := apply(req.Mounts, req.RosettaTag); err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, v := range req.Env {
@@ -109,7 +120,7 @@ func (s *Server) Configure(_ context.Context, req *agentv1.ConfigureRequest) (*a
 	if req.SandboxId != "" {
 		s.sandboxID = req.SandboxId
 	}
-	return &agentv1.ConfigureResponse{}, nil
+	return &agentv1.ConfigureResponse{MountsApplied: true}, nil
 }
 
 // Stats implements agentv1.AgentServer.

@@ -32,11 +32,12 @@ answers, so the next `exec` works right away. Useful flags:
 | `--preview PORT[:access]` | HTTPS preview URL for a guest port |
 | `--ttl 2h` | destroy automatically after this long |
 | `--auto-sleep 30m` | sleep after this much inactivity (no exec, files, preview or port-forward traffic) |
+| `--restart on-failure` | restart automatically when the VM fails (`always`: also when the guest shuts down); see [Restart policy](#restart-policy) |
 | `--queue` | wait for capacity instead of failing (see [Capacity](#capacity-and-queueing)) |
 | `--no-wait` | return once the sandbox is admitted, without waiting for the boot |
 | `--timeout 5m` | how long `create` waits for the boot |
 | `--from-snapshot snp-…` | start from a snapshot's disks instead of an image |
-| `--volume NAME:/target`, `--volume /host/path:/target` | share a directory into the guest (see [Volumes](#volumes-and-host-directories)) |
+| `--volume NAME:/target`, `--volume /host/path:/target` | share a directory into the guest; append `:ro` for read-only (see [Volumes](#volumes-and-host-directories)) |
 | `--rosetta` | Linux: run x86_64 binaries with Rosetta (see [Rosetta](#rosetta-for-linux)) |
 | `--toolchain NAME` | macOS: attach a toolchain disk (see [images.md](images.md#toolchain-disks)) |
 
@@ -135,8 +136,34 @@ A sandbox in `error` shows why in `stateReason` (`tupac sandbox get dev`):
 | `interrupted` | provisioning did not finish (the daemon died mid-way) | `rm` and create again |
 | boot errors | the guest did not answer within the boot timeout; macOS first-boot failures include what the guest's own logs say | see [operations.md](operations.md#troubleshooting) |
 
-TUPAC never restarts a failed sandbox on its own (`lifecycle.restartPolicy` is accepted by the
-API, but not acted upon yet).
+A guest that shuts itself down (`poweroff` or `shutdown` inside it, or the Mac shutting down)
+leaves its sandbox `stopped`, with `stateReason` `vmm_exited: guest-stopped`. TUPAC notices
+a VM that ended within about 5 seconds.
+
+### Restart policy
+
+`--restart` (API: `lifecycle.restartPolicy`) restarts a sandbox automatically when its VM
+ends without TUPAC being asked:
+
+| Policy | Restarts after a failure (`error`) | Restarts after a guest shutdown |
+|---|---|---|
+| `never` (default) | no | no |
+| `on-failure` | yes | no |
+| `always` | yes | yes |
+
+```sh
+tupac sandbox create --image ubuntu:24.04 --name api --restart always
+```
+
+- The first restart is immediate. If the sandbox fails again within 10 minutes of a restart,
+  the next one waits 10 seconds, then 20, 40 and so on, up to 5 minutes.
+- A restart that cannot start (no capacity, a boot error) is tried again after the same
+  backoff. `tupac sandbox get` shows `restarts.count`, `restarts.nextAt` and
+  `restarts.lastError`; `tupac sandbox ls` shows `(restarting)` while one is pending.
+- After the Mac reboots, tupacd restarts these sandboxes as soon as it starts.
+- `tupac sandbox stop`, `sleep` and `rm` never trigger a restart, and `stop` cancels a pending
+  one. While the [kill switch](networking.md#kill-switch) is engaged nothing restarts.
+- Each automatic restart emits a `sandbox.restart` event.
 
 ## Snapshots and forks
 
@@ -204,29 +231,37 @@ tupac sandbox sleep mac1          # frees a slot: mac3 starts
   independent of any sandbox.
 - `--volume /Users/me/src:/src`: a host directory. Allowed only under
   `storage.allowed_mount_roots` in the configuration (none by default).
+- `--volume /Users/me/datasets:/data:ro`: read-only. The guest cannot change the files.
 
-Shares are numbered in order: the first is tag `tupac0`, the second `tupac1`. The guest agent
-does not mount them yet, so mount them once after boot:
+The guest agent mounts every share at its target on each boot and wake, creating the
+directory if needed. Tags are numbered in order (the first share is `tupac0`, the second
+`tupac1`), as `mount` inside the guest shows.
 
 ```sh
-# Linux guest
-tupac sandbox exec dev -- sh -c 'mkdir -p /cache && mount -t virtiofs tupac0 /cache'
-# macOS guest
-tupac sandbox exec mac1 -- sh -c 'mkdir -p /Users/admin/src && mount_virtiofs tupac0 /Users/admin/src'
+tupac sandbox create --image ubuntu:24.04 --name dev --volume cache:/cache
+tupac sandbox exec dev -- df -h /cache
 ```
+
+Where a share can go:
+
+- Linux: any absolute path except `/` and the guest's `/proc`, `/sys`, `/dev` and `/.tupac`.
+- macOS: inside `/Users`, `/Volumes`, `/Applications`, `/Library`, `/opt`, `/usr/local`,
+  `/private`, `/tmp` or `/var`. The rest of the disk is the read-only system volume.
+
+A guest agent older than the host does not mount shares (the daemon log says so): run
+`tupac guest install` again for Linux, or seal the macOS image again. See
+[Upgrading](operations.md#upgrading).
 
 ## Rosetta for Linux
 
 `--rosetta` lets a Linux sandbox run x86_64 Linux binaries through Apple's Rosetta. Rosetta must
-be installed on the Mac (`softwareupdate --install-rosetta`). It reaches the guest as the
-virtio-fs share `rosetta`, which you mount and register once per boot:
+be installed on the Mac (`softwareupdate --install-rosetta`). On each boot, the guest agent
+mounts it at `/run/rosetta` and registers it with `binfmt_misc` as the handler for x86_64
+executables, so they just run:
 
 ```sh
 tupac sandbox create --image ubuntu:24.04 --name x86 --rosetta
-tupac sandbox exec x86 --shell -- '
-  mkdir -p /media/rosetta && mount -t virtiofs rosetta /media/rosetta &&
-  mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null;
-  echo ":rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/media/rosetta/rosetta:CF" > /proc/sys/fs/binfmt_misc/register'
+tupac sandbox exec x86 -- cat /proc/sys/fs/binfmt_misc/rosetta
 ```
 
 x86_64 programs also need x86_64 libraries in the image (for example from Debian/Ubuntu

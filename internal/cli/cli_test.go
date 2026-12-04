@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/swissmarley/tupac/pkg/types"
 )
 
 func tarOf(t *testing.T, entries []tar.Header) *bytes.Buffer {
@@ -110,5 +112,27 @@ func TestRenderPlistIsValidXML(t *testing.T) {
 	nouser, _ := RenderPlist("/x", "/c", "", "/l")
 	if strings.Contains(string(nouser), "UserName") {
 		t.Error("no UserName without a service account")
+	}
+}
+
+func TestParseVolume(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want types.Mount
+		ok   bool
+	}{
+		{"cache:/cache", types.Mount{Volume: "cache", Target: "/cache"}, true},
+		{"/Users/me/src:/src", types.Mount{HostPath: "/Users/me/src", Target: "/src"}, true},
+		{"/Users/me/data:/data:ro", types.Mount{HostPath: "/Users/me/data", Target: "/data", ReadOnly: true}, true},
+		{"cache:/cache:rw", types.Mount{Volume: "cache", Target: "/cache"}, true},
+		{"cache", types.Mount{}, false},
+		{"cache:/cache:rx", types.Mount{}, false},
+		{":/cache", types.Mount{}, false},
+		{"a:/b:ro:x", types.Mount{}, false},
+	} {
+		got, err := parseVolume(c.in)
+		if (err == nil) != c.ok || got != c.want {
+			t.Errorf("parseVolume(%q) = %+v, %v", c.in, got, err)
+		}
 	}
 }

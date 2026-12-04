@@ -51,9 +51,12 @@ func printSandboxes(w io.Writer, list []types.Sandbox) {
 	}
 	for _, sb := range list {
 		state := sb.State
-		if sb.QueuePosition > 0 {
+		switch {
+		case sb.QueuePosition > 0:
 			state += fmt.Sprintf(" (#%d)", sb.QueuePosition)
-		} else if sb.StateReason != "" && sb.State == "error" {
+		case sb.Restarts != nil && sb.Restarts.NextAt != nil:
+			state += " (restarting)"
+		case sb.StateReason != "" && (sb.State == "error" || sb.State == "stopped"):
 			r := sb.StateReason
 			if len(r) > 40 {
 				r = r[:40] + "…"
@@ -136,15 +139,9 @@ func (a *App) sbCreateCmd() *cobra.Command {
 				return err
 			}
 			for _, v := range volumes {
-				src, dst, ok := strings.Cut(v, ":")
-				if !ok {
-					return fmt.Errorf("--volume %q: want NAME:/target or /host/path:/target", v)
-				}
-				m := types.Mount{Target: dst}
-				if strings.HasPrefix(src, "/") {
-					m.HostPath = src
-				} else {
-					m.Volume = src
+				m, err := parseVolume(v)
+				if err != nil {
+					return err
 				}
 				req.Mounts = append(req.Mounts, m)
 			}
@@ -229,7 +226,7 @@ func (a *App) sbCreateCmd() *cobra.Command {
 	f.BoolVar(&noWake, "no-wake", false, "do not wake the sandbox when preview traffic arrives while it sleeps")
 	f.StringArrayVarP(&envs, "env", "e", nil, "environment variable KEY=VALUE (repeatable)")
 	f.StringArrayVarP(&labels, "label", "l", nil, "label KEY=VALUE (repeatable)")
-	f.StringArrayVar(&volumes, "volume", nil, "virtio-fs mount NAME:/target or /host/path:/target (repeatable)")
+	f.StringArrayVar(&volumes, "volume", nil, "virtio-fs mount NAME:/target or /host/path:/target, :ro appended for read-only (repeatable)")
 	f.StringArrayVar(&toolchains, "toolchain", nil, "macOS toolchain disk, e.g. xcode-16.4 (repeatable)")
 	f.BoolVar(&req.Rosetta, "rosetta", false, "enable Rosetta for x86_64 Linux binaries")
 	f.BoolVar(&queue, "queue", false, "wait in the queue instead of failing when capacity is exhausted")
@@ -237,6 +234,7 @@ func (a *App) sbCreateCmd() *cobra.Command {
 	f.DurationVar(&timeout, "timeout", 5*time.Minute, "how long to wait for the sandbox to boot")
 	f.DurationVar(&ttl, "ttl", 0, "destroy automatically after this duration")
 	f.DurationVar(&autoSleep, "auto-sleep", 0, "sleep after this much inactivity")
+	f.StringVar(&req.Lifecycle.RestartPolicy, "restart", "", "restart policy: never (default), on-failure or always")
 	return cmd
 }
 
@@ -768,4 +766,29 @@ func extractTar(r io.Reader, dst string) error {
 			// Hard links, devices and fifos from the guest are skipped.
 		}
 	}
+}
+
+// parseVolume parses a --volume value: NAME:/target or /host/path:/target, optionally
+// followed by :ro (read-only) or :rw.
+func parseVolume(v string) (types.Mount, error) {
+	parts := strings.Split(v, ":")
+	if len(parts) < 2 || len(parts) > 3 || parts[0] == "" || parts[1] == "" {
+		return types.Mount{}, fmt.Errorf("--volume %q: want NAME:/target or /host/path:/target, optionally with :ro", v)
+	}
+	m := types.Mount{Target: parts[1]}
+	if strings.HasPrefix(parts[0], "/") {
+		m.HostPath = parts[0]
+	} else {
+		m.Volume = parts[0]
+	}
+	if len(parts) == 3 {
+		switch parts[2] {
+		case "ro":
+			m.ReadOnly = true
+		case "rw":
+		default:
+			return types.Mount{}, fmt.Errorf("--volume %q: unknown option %q (want ro or rw)", v, parts[2])
+		}
+	}
+	return m, nil
 }

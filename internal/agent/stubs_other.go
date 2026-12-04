@@ -19,3 +19,5 @@ func setHostname(string) error                 { return errors.New("unsupported"
 func systemStats() *agentv1.StatsResponse      { return &agentv1.StatsResponse{} }
 func resizeRootFS() (bool, string, error)      { return false, "unsupported", nil }
 func powerOff(bool, bool) error                { return errors.New("unsupported") }
+func mountShare(string, string, bool) error    { return errors.New("unsupported") }
+func setupRosetta(string) error                { return errNoRosetta }

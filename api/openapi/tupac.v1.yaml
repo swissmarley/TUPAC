@@ -703,7 +703,7 @@ components:
       properties:
         ttl: { $ref: "#/components/schemas/Duration" }
         autoSleepAfter: { $ref: "#/components/schemas/Duration" }
-        restartPolicy: { type: string, enum: [never, on-failure, always] }
+        restartPolicy: { type: string, enum: [never, on-failure, always], default: never, description: "on-failure restarts a sandbox whose VM fails or vanishes; always also when the guest shuts down on its own. Never after a stop, sleep or kill-switch action" }
         wakeOnRequest: { type: boolean, default: true, description: "Preview traffic starts a sleeping or stopped sandbox" }
     Scheduling:
       type: object
@@ -754,6 +754,14 @@ components:
         updatedAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }
         lastActivityAt: { type: string, format: date-time }
+        startedAt: { type: string, format: date-time, description: "When the sandbox last reached running" }
+        restarts:
+          type: object
+          description: "Automatic restarts under lifecycle.restartPolicy (present once the policy has acted)"
+          properties:
+            count: { type: integer }
+            nextAt: { type: string, format: date-time, description: "When the next automatic restart is due" }
+            lastError: { type: string, description: "Why the last automatic restart failed" }
     SandboxList:
       type: object
       properties:

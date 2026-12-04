@@ -57,9 +57,26 @@ message ConfigureRequest {
   string default_user = 3;
   string default_cwd = 4;
   string sandbox_id = 5;
+  // Directory shares to mount. Configure runs on every start and wake, so mounting is
+  // idempotent: a share already mounted at its target is left as it is.
+  repeated ShareMount mounts = 6;
+  // Linux: virtio-fs tag of the Rosetta share. The agent mounts it and registers Rosetta
+  // with binfmt_misc as the handler for x86_64 ELF binaries. Empty: no Rosetta.
+  string rosetta_tag = 7;
 }
 
-message ConfigureResponse {}
+// ShareMount mounts the virtio-fs share `tag` at `target` inside the guest.
+message ShareMount {
+  string tag = 1;
+  string target = 2;  // absolute guest path, created if missing
+  bool read_only = 3;
+}
+
+message ConfigureResponse {
+  // Set by agents that apply `mounts` and `rosetta_tag`. An older agent ignores both fields
+  // and leaves this false.
+  bool mounts_applied = 1;
+}
 
 message ExecStart {
   repeated string argv = 1;
