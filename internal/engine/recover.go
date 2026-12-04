@@ -43,6 +43,9 @@ func (e *Engine) Recover(ctx context.Context) (RecoveryReport, error) {
 			}
 			_, alive := live[sb.ID]
 			switch {
+			case sb.State != sandbox.Destroyed && e.isBooting(sb.ID):
+				// A boot in progress here owns the outcome, including the VM stopped while
+				// a failed boot is being explained.
 			case sb.State == sandbox.Destroyed:
 				if alive { // destroyed record but VM still running: kill it
 					_ = vmm.Terminate(live[sb.ID], 5*time.Second)

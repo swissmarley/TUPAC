@@ -53,9 +53,13 @@ type Engine struct {
 	Network Network
 
 	frozen atomic.Bool
-	bgCtx  context.Context
-	bgStop context.CancelFunc
-	bgWG   sync.WaitGroup
+	// booting holds the IDs of sandboxes whose boot runs in this process: that boot owns
+	// their outcome, so recovery leaves them alone (a failing boot stops its VM before it
+	// records why, which recovery would otherwise report as vmm_lost).
+	booting sync.Map
+	bgCtx   context.Context
+	bgStop  context.CancelFunc
+	bgWG    sync.WaitGroup
 }
 
 // Emitter publishes events (implemented by the events bus).
@@ -463,6 +467,11 @@ func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec) (*sandbox.Sand
 	return sb, img, nil
 }
 
+func (e *Engine) isBooting(id string) bool {
+	_, ok := e.booting.Load(id)
+	return ok
+}
+
 func isCapacity(err error) bool {
 	p, ok := sandbox.AsProblem(err)
 	return ok && (p.Type == sandbox.ProblemMacOSSlots || p.Type == sandbox.ProblemMemory || p.Type == sandbox.ProblemCPU)
@@ -474,6 +483,8 @@ func (e *Engine) boot(ctx context.Context, sb *sandbox.Sandbox, img image.Image,
 	if err != nil {
 		return err
 	}
+	e.booting.Store(sb.ID, true)
+	defer e.booting.Delete(sb.ID)
 	fail := func(reason string, cause error) error {
 		_ = e.locked(func() error {
 			cur, gerr := e.Store.GetSandbox(sb.ID)
