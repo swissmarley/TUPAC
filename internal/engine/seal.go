@@ -243,9 +243,15 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 	if _, err := e.Storage.Clone(filepath.Join(img.Dir, "hw-model.bin"), filepath.Join(dir, "hw-model.bin")); err != nil && !errors.Is(err, os.ErrExist) {
 		return image.Image{}, err
 	}
+	// Sandboxes of the sealed image must boot with the identity the seal VM used.
+	if mid, err := os.ReadFile(filepath.Join(src, image.MachineIDFile)); err == nil && len(mid) > 0 {
+		if err := os.WriteFile(filepath.Join(dir, image.MachineIDFile), mid, 0o640); err != nil {
+			return image.Image{}, err
+		}
+	}
 	fi, _ := os.Stat(filepath.Join(dir, "disk.img"))
 	sealed := img
-	sealed.Digest, sealed.Dir, sealed.PulledAt = digest, dir, e.Now().UTC()
+	sealed.Ref, sealed.Digest, sealed.Dir, sealed.PulledAt = newRef, digest, dir, e.Now().UTC()
 	meta := *img.MacOS
 	meta.Source = img.MacOS.Source + "+sealed"
 	if fi != nil {

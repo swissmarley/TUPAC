@@ -137,6 +137,8 @@ func (h *harness) installAssets() {
 	f.Close()
 	os.WriteFile(filepath.Join(md, "aux.img"), []byte("nvram"), 0o640)
 	os.WriteFile(filepath.Join(md, "hw-model.bin"), []byte("hw"), 0o640)
+	// Tart config with the machine identifier the aux storage belongs to (base64 "base-ecid").
+	os.WriteFile(filepath.Join(md, "tart-config.json"), []byte(`{"version":1,"ecid":"YmFzZS1lY2lk"}`), 0o640)
 	mi := image.Image{Digest: "sha256:abc123", OS: image.MacOS, Arch: "arm64", Dir: md,
 		MacOS: &image.MacOSMeta{DiskBytes: 64 << 20, CPUMin: 2, MemoryMin: 4 << 30, Source: "tart-oci"}}
 	if err := h.e.Images.Register("local/macos-15:latest", mi); err != nil {

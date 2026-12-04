@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/swissmarley/tupac/internal/image"
 	"github.com/swissmarley/tupac/internal/logging"
 	"github.com/swissmarley/tupac/internal/netstack"
 	"github.com/swissmarley/tupac/internal/sandbox"
@@ -184,8 +185,16 @@ func TestSealMacOSOverNetstack(t *testing.T) {
 	if img.OS != "macos" || !strings.HasSuffix(img.MacOS.Source, "+sealed") {
 		t.Fatalf("sealed image: %+v", img)
 	}
+	if img.Ref != "local/macos-15-sealed:latest" {
+		t.Fatalf("sealed image ref = %q", img.Ref)
+	}
 	if _, err := h.e.Images.Get("local/macos-15-sealed:latest"); err != nil {
 		t.Fatalf("sealed image not registered: %v", err)
+	}
+	// The seal VM booted with the base image's identity, and the sealed image keeps it for
+	// its sandboxes.
+	if mid, err := os.ReadFile(filepath.Join(img.Dir, image.MachineIDFile)); err != nil || string(mid) != "base-ecid" {
+		t.Fatalf("sealed machine id = %q, %v; want the base image's ecid", mid, err)
 	}
 	joined := strings.Join(steps, " | ")
 	if strings.Contains(joined, "DHCP lease") || !strings.Contains(joined, "sandbox network") {

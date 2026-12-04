@@ -195,12 +195,20 @@ func (a *App) sbCreateCmd() *cobra.Command {
 				fmt.Fprintf(a.Out, "%s queued (position %d)\n", sb.ID, sb.QueuePosition)
 			case "error":
 				return fmt.Errorf("%s failed to start: %s (see `tupac sandbox logs %s`)", sb.ID, sb.StateReason, sb.ID)
-			default:
+			case "running":
 				extra := ""
 				if sb.GuestIP != "" {
 					extra = ", ip " + sb.GuestIP
 				}
-				fmt.Fprintf(a.Out, "%s %s in %s%s\n", sb.ID, sb.State, time.Since(t0).Round(10*time.Millisecond), extra)
+				fmt.Fprintf(a.Out, "%s running in %s%s\n", sb.ID, time.Since(t0).Round(10*time.Millisecond), extra)
+			default:
+				if noWait {
+					fmt.Fprintf(a.Out, "%s %s\n", sb.ID, sb.State)
+					break
+				}
+				// The wait ended before the sandbox was up: say so rather than look like success.
+				fmt.Fprintf(a.Out, "%s still %s after %s; follow with `tupac sandbox get %s`\n",
+					sb.ID, sb.State, time.Since(t0).Round(time.Second), sb.ID)
 			}
 			return nil
 		},

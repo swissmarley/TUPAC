@@ -50,6 +50,7 @@ type TartConfig struct {
 	CPUCountMin   int    `json:"cpuCountMin"`
 	MemorySizeMin uint64 `json:"memorySizeMin"`
 	HardwareModel string `json:"hardwareModel"` // base64 VZMacHardwareModel.dataRepresentation
+	ECID          string `json:"ecid"`          // base64 VZMacMachineIdentifier.dataRepresentation
 	DiskFormat    string `json:"diskFormat"`
 	Display       struct {
 		Width  int `json:"width"`
