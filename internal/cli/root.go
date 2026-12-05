@@ -60,7 +60,7 @@ func NewRoot() *cobra.Command {
 	root.PersistentFlags().StringVar(&app.g.token, "token", "", "API key (default: $TUPAC_TOKEN, then ~/.config/tupac/credentials)")
 
 	root.AddCommand(
-		app.versionCmd(), app.doctorCmd(), app.initCmd(), app.guestCmd(), app.upCmd(), app.downCmd(), app.serviceCmd(),
+		app.versionCmd(), app.doctorCmd(), app.initCmd(), app.guestCmd(), app.upCmd(), app.downCmd(), app.serviceCmd(), app.uninstallCmd(),
 		app.statusCmd(), app.imageCmd(), app.sandboxCmd(), app.snapshotCmd(), app.processCmd(), app.keyCmd(),
 		app.eventsCmd(), app.panicCmd(), app.caCmd(), app.nodeCmd(), app.dashboardCmd(),
 	)

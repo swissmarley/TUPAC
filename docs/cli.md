@@ -22,6 +22,7 @@
 | `tupac doctor [--fix] [-y]` | check the host; `--fix` applies the safe fixes |
 | `tupac up [--foreground]` | start tupacd (the launchd service if installed) |
 | `tupac down` | stop tupacd; running sandboxes keep running |
+| `tupac uninstall [--data] [--dry-run] [-y]` | stop tupacd and every VM, remove the configuration, runtime directory and LaunchDaemon; `--data` also deletes the storage ([operations.md](operations.md#starting-over-and-uninstalling)) |
 | `tupac status` | capacity, macOS slots and sandboxes |
 | `tupac service install [--user U]` / `uninstall` / `print` | the LaunchDaemon for 24/7 operation (root) |
 | `tupac guest install [--kernel IMAGE] [--agent BIN]` | install the Linux guest kernel (default: the one a release ships) and build the initramfs |

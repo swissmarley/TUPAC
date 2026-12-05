@@ -85,6 +85,9 @@ type Options struct {
 
 // New opens state, builds every component and runs crash recovery. It does not listen yet.
 func New(cfg config.Config, log *slog.Logger, opt Options) (*Daemon, error) {
+	if err := storage.CheckRoot(cfg.Storage.Root); err != nil {
+		return nil, err
+	}
 	l := storage.NewLayout(cfg.Storage.Root)
 	if err := l.Ensure(); err != nil {
 		return nil, err
@@ -92,6 +95,9 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*Daemon, error) {
 	unlock, err := singleInstance(filepath.Join(l.State(), "tupacd.lock"))
 	if err != nil {
 		return nil, err
+	}
+	if err := writePIDFile(cfg.DaemonPIDFile()); err != nil {
+		log.Warn("cannot write the PID file", "path", cfg.DaemonPIDFile(), "err", err)
 	}
 	d := &Daemon{Cfg: cfg, Log: log, unlock: unlock}
 	ok := false
@@ -167,6 +173,21 @@ func singleInstance(path string) (func(), error) {
 	_ = f.Truncate(0)
 	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+}
+
+// writePIDFile records this process in the runtime directory (see config.DaemonPIDFile).
+func writePIDFile(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
+}
+
+// removePIDFile removes the PID file if it still names this process.
+func removePIDFile(path string) {
+	if b, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(b)) == fmt.Sprint(os.Getpid()) {
+		_ = os.Remove(path)
+	}
 }
 
 // isLoopback reports whether a host:port binds only to loopback.
@@ -317,6 +338,7 @@ func (d *Daemon) close() {
 	}
 	if d.unlock != nil {
 		d.unlock()
+		removePIDFile(d.Cfg.DaemonPIDFile())
 	}
 	for _, spec := range d.Cfg.Server.Listen {
 		if p, ok := strings.CutPrefix(spec, "unix://"); ok {

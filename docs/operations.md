@@ -185,6 +185,7 @@ TUPAC is built to survive crashes of any of its parts:
 | Symptom | Cause and fix |
 |---|---|
 | `cannot reach the TUPAC daemon` | tupacd is not running: `tupac up` (`sudo tupac up` for the service); read `tupacd.log` |
+| `storage root … is not available` | the storage volume is not mounted: attach it. If it was erased or replaced, [start over](#starting-over) |
 | `429 capacity/memory-exhausted` | guests are out of memory: sleep or stop sandboxes, or ask for less `--memory`. On 16 GB, 12.5 GiB are available for guests |
 | `429 capacity/macos-slots-exhausted` | two macOS VMs already run: sleep one, or create with `--queue` |
 | `429 capacity/foreign-macos-vm` | another app (Tart, UTM, Parallels) runs macOS VMs: quit it |
@@ -201,15 +202,53 @@ TUPAC is built to survive crashes of any of its parts:
 Logs to collect when you report a problem: `tupacd.log`, `tupac sandbox logs <id>` and
 `tupac sandbox logs <id> --vmm`, and the output of `tupac doctor --json`.
 
-## Uninstalling
+## Starting over and uninstalling
+
+`tupac uninstall` stops tupacd and every VM and removes what TUPAC set up on this Mac: the
+LaunchDaemon, the configuration and API key (`~/.config/tupac`), the runtime directory, the
+preview resolver and TupacBar's saved key. It lists what it will do and asks first;
+`--dry-run` only lists it. The data on the storage volume (sandboxes, images, snapshots and
+the state database with the API keys) stays unless you pass `--data`. At the end it lists what
+it left in place, with the command that removes each item: the binaries, TupacBar.app, the
+`_tupac` account and the power settings that `tupac doctor --fix` changed.
+
+| Setup | Command |
+|---|---|
+| per user (`tupac up`) | `tupac uninstall` |
+| system service (`tupac service install`) | `sudo tupac uninstall`, then `tupac uninstall` as your user |
+
+`tupac uninstall` and `tupac down` find tupacd even when its storage volume is gone: tupacd
+records its process ID in the runtime directory, next to its socket.
+
+### Starting over
+
+To start from scratch, on the same volume or on a new one:
 
 ```sh
-sudo tupac service uninstall
-sudo rm -rf "/Library/Application Support/TUPAC" /var/tupac
-sudo rm -rf /Volumes/TupacData/tupac       # all sandboxes, images and snapshots
-sudo rm -f /usr/local/bin/tupac /usr/local/bin/tupacd /usr/local/bin/tupac-vmm
-sudo rm -rf /usr/local/libexec/tupac /etc/resolver/tupac.internal
+tupac uninstall              # --data also deletes the old sandboxes, images and snapshots
+tupac init --storage-root /Volumes/TupacData
+tupac doctor --fix
+tupac up
+tupac guest install          # from a source checkout: tupac guest install --kernel path/to/Image
 ```
 
-Remove TUPAC's CA from Keychain Access on every device that trusted it, and the TUPAC devices
-from your tailnet.
+Then pull or build your images again ([images.md](images.md)) and create new API keys, since
+the old ones were in the state database.
+
+If the storage volume was erased or replaced, its data is already gone. Its VMs may still run
+without their disks: `tupac uninstall` stops them and tupacd. `tupac up` refuses to start while
+the volume named in `storage.root` is not mounted, instead of writing to the startup disk.
+
+### Removing TUPAC completely
+
+Run `tupac uninstall --data`, then the commands it lists under "left in place". For a release
+install they include:
+
+```sh
+sudo rm -f /usr/local/bin/tupac /usr/local/bin/tupacd /usr/local/bin/tupac-vmm
+sudo rm -rf /usr/local/libexec/tupac /usr/local/share/tupac
+rm -rf /Applications/TupacBar.app
+```
+
+Remove TUPAC's CA from the keychain of every other device that trusted it, and the TUPAC
+machines from your tailnet.
