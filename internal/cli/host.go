@@ -101,7 +101,7 @@ func (a *App) initCmd() *cobra.Command {
 			fmt.Fprintf(a.Out, "configuration: %s\nstorage root:  %s\nruntime dir:   %s\n", res.ConfigPath, res.Config.Storage.Root, res.Config.Server.RuntimeDir)
 			fmt.Fprintln(a.Out, "\nnext steps:")
 			fmt.Fprintln(a.Out, "  tupac doctor --fix                         # tune power/Spotlight/Time Machine settings")
-			fmt.Fprintln(a.Out, "  tupac guest install --kernel <Image>       # Linux microVM kernel (guest/kernel/README.md)")
+			fmt.Fprintln(a.Out, "  tupac guest install                        # Linux microVM kernel (from source: --kernel <Image>)")
 			fmt.Fprintln(a.Out, "  tupac image pull ubuntu:24.04              # a linux/arm64 OCI image")
 			fmt.Fprintln(a.Out, "  tupac sandbox create --image ubuntu:24.04")
 			a.cfg = nil
@@ -130,6 +130,12 @@ func (a *App) guestCmd() *cobra.Command {
 			if agentPath == "" {
 				agentPath = defaultAgentPath("linux")
 			}
+			if kernel == "" {
+				// Releases ship the kernel in share/tupac/guest next to bin/.
+				if kernel = platform.FindShared("guest/Image"); kernel == "" {
+					return fmt.Errorf("--kernel is required: no kernel ships with this tupac binary (build one with guest/kernel/build.sh, or use a release)")
+				}
+			}
 			l := storage.NewLayout(cfg.Storage.Root)
 			if err := l.Ensure(); err != nil {
 				return err
@@ -145,9 +151,8 @@ func (a *App) guestCmd() *cobra.Command {
 			return nil
 		},
 	}
-	install.Flags().StringVar(&kernel, "kernel", "", "uncompressed arm64 Linux kernel Image (required)")
+	install.Flags().StringVar(&kernel, "kernel", "", "uncompressed arm64 Linux kernel Image (default: the kernel a release ships in share/tupac/guest)")
 	install.Flags().StringVar(&agentPath, "agent", "", "linux/arm64 tupac-agent binary (default: next to tupac as tupac-agent-linux-arm64)")
-	_ = install.MarkFlagRequired("kernel")
 	g.AddCommand(install)
 	return g
 }

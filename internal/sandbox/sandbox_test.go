@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -101,5 +102,41 @@ func TestProblems(t *testing.T) {
 	p, _ := AsProblem(err)
 	if p.Status != 429 || p.URI() != "https://tupac.dev/problems/capacity/macos-slots-exhausted" {
 		t.Fatalf("unexpected %+v", p)
+	}
+}
+
+func TestMountTargets(t *testing.T) {
+	linux := Spec{Image: "ubuntu:24.04", OS: Linux, Resources: Resources{CPU: 1, MemoryMiB: 512, DiskGiB: 5}, Network: Network{Profile: NetInternetOnly}}
+	mac := linux
+	mac.OS, mac.Resources.MemoryMiB = MacOS, 4096
+	for _, c := range []struct {
+		spec   Spec
+		target string
+		ok     bool
+	}{
+		{linux, "/data", true},
+		{linux, "/home/dev/src/", true},
+		{linux, "/", false},
+		{linux, "/proc/x", false},
+		{linux, "/dev", false},
+		{linux, "/.tupac/agent", false},
+		{linux, "/devices", true},
+		{mac, "/Users/admin/src", true},
+		{mac, "/tmp/cache", true},
+		{mac, "/Volumes/data", true},
+		{mac, "/data", false},
+		{mac, "/Users", false},
+		{mac, "/usr/bin/x", false},
+	} {
+		s := c.spec
+		s.Mounts = []Mount{{Volume: "v", Target: c.target}}
+		if err := s.Validate(); (err == nil) != c.ok {
+			t.Errorf("%s target %q: ok=%v, got %v", s.OS, c.target, c.ok, err)
+		}
+	}
+	dup := linux
+	dup.Mounts = []Mount{{Volume: "a", Target: "/data"}, {Volume: "b", Target: "/data/"}}
+	if err := dup.Validate(); err == nil || !strings.Contains(err.Error(), "already targets /data") {
+		t.Fatalf("two mounts at one target must fail: %v", err)
 	}
 }

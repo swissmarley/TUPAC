@@ -103,7 +103,7 @@ func (d *Driver) statePath(sb *sandbox.Sandbox) string {
 }
 
 // Prepare implements driver.Driver.
-func (d *Driver) Prepare(_ context.Context, sb *sandbox.Sandbox, img image.Image) error {
+func (d *Driver) Prepare(ctx context.Context, sb *sandbox.Sandbox, img image.Image) error {
 	dir := d.sbDir(sb)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
@@ -114,7 +114,7 @@ func (d *Driver) Prepare(_ context.Context, sb *sandbox.Sandbox, img image.Image
 	}
 	switch d.GuestOS {
 	case sandbox.Linux:
-		base, err := d.Images.RootFSPath(img, int64(sb.Spec.Resources.DiskBytes()))
+		base, err := d.Images.RootFSPath(ctx, img, int64(sb.Spec.Resources.DiskBytes()))
 		if err != nil {
 			return err
 		}
@@ -254,7 +254,7 @@ func (d *Driver) BuildSpec(sb *sandbox.Sandbox, img image.Image, resume bool) (*
 				return nil, err
 			}
 		}
-		spec.Shares = append(spec.Shares, vmm.Share{Tag: fmt.Sprintf("tupac%d", i), Path: src, ReadOnly: m.ReadOnly})
+		spec.Shares = append(spec.Shares, vmm.Share{Tag: vmm.ShareTag(i), Path: src, ReadOnly: m.ReadOnly})
 	}
 	if resume {
 		if _, err := os.Stat(d.statePath(sb)); err == nil {
@@ -349,8 +349,24 @@ func (d *Driver) Start(ctx context.Context, sb *sandbox.Sandbox, img image.Image
 	if u := img.Config.User; u != "" && !strings.ContainsAny(u, ":0123456789") {
 		cfg.DefaultUser = u
 	}
-	if _, err := ac.API.Configure(ctx, cfg); err != nil {
+	for i, m := range sb.Spec.Mounts {
+		cfg.Mounts = append(cfg.Mounts, &agentv1.ShareMount{Tag: vmm.ShareTag(i), Target: m.Target, ReadOnly: m.ReadOnly})
+	}
+	if spec.Linux != nil && spec.Linux.Rosetta {
+		cfg.RosettaTag = vmm.RosettaShareTag
+	}
+	cfg.HostTimeUnixNano = time.Now().UnixNano() // a woken guest's clock is behind
+	res, err := ac.API.Configure(ctx, cfg)
+	if err != nil {
 		return fail(fmt.Errorf("configure agent: %w", err))
+	}
+	if (len(cfg.Mounts) > 0 || cfg.RosettaTag != "") && !res.MountsApplied {
+		hint := "run `tupac guest install` again to update the Linux guest agent"
+		if d.GuestOS == sandbox.MacOS {
+			hint = "seal the image again to update its agent"
+		}
+		d.Log.Warn("the guest agent is too old to mount shares and Rosetta; mount them by hand, or "+hint,
+			"sandbox", sb.ID, "agent", info.AgentVersion)
 	}
 	if len(info.IpAddresses) > 0 {
 		sb.GuestIP = info.IpAddresses[0]

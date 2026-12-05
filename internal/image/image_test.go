@@ -135,7 +135,7 @@ func TestPullLinuxAndBuildRootFS(t *testing.T) {
 	if again, err := s.Get(ref.String()); err != nil || again.Digest != got.Digest {
 		t.Fatalf("Get after pull: %+v %v", again, err)
 	}
-	p, err := s.RootFSPath(got, 1<<30)
+	p, err := s.RootFSPath(context.Background(), got, 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestPullLinuxAndBuildRootFS(t *testing.T) {
 		}
 	}
 	// Cached: second call returns immediately with the same path.
-	if p2, err := s.RootFSPath(got, 1<<30); err != nil || p2 != p {
+	if p2, err := s.RootFSPath(context.Background(), got, 1<<30); err != nil || p2 != p {
 		t.Fatalf("cache miss: %s %v", p2, err)
 	}
 	if err := s.Remove(ref.String(), storage.NewManager(filepath.Dir(s.Layout.Root))); err != nil {

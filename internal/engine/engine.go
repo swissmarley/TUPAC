@@ -55,6 +55,8 @@ type Engine struct {
 	// their outcome, so recovery leaves them alone (a failing boot stops its VM before it
 	// records why, which recovery would otherwise report as vmm_lost).
 	booting sync.Map
+	pools   poolState
+	imageGC sync.Mutex // one image cache run at a time
 	bgCtx   context.Context
 	bgStop  context.CancelFunc
 	bgWG    sync.WaitGroup
@@ -130,6 +132,9 @@ func OpenWithStore(cfg config.Config, log *slog.Logger, st state.Store) (*Engine
 		return nil, err
 	}
 	imgs := image.NewStore(sm.Layout, log)
+	if fs, err := platform.StatFS(cfg.Storage.Root); err == nil {
+		imgs.DropArchives = !cfg.KeepBlobs(fs.Total)
+	}
 	e := &Engine{
 		Cfg: cfg, Log: log, Store: st, Storage: sm, Images: imgs,
 		Admission: scheduler.NewAdmission(cfg),
@@ -261,6 +266,7 @@ func (e *Engine) ApplyDefaults(spec *sandbox.Spec, img image.Image) {
 }
 
 func (e *Engine) checkMounts(spec *sandbox.Spec) error {
+	var roots []string
 	for _, m := range spec.Mounts {
 		if m.HostPath == "" {
 			continue
@@ -269,8 +275,11 @@ func (e *Engine) checkMounts(spec *sandbox.Spec) error {
 		if err != nil {
 			return fmt.Errorf("mount %s: %w", m.HostPath, err)
 		}
+		if roots == nil {
+			roots = realRoots(e.Cfg.Storage.AllowedMountRoots)
+		}
 		ok := false
-		for _, root := range e.Cfg.Storage.AllowedMountRoots {
+		for _, root := range roots {
 			if rel, err := filepath.Rel(root, p); err == nil && rel != ".." && !startsWithDotDot(rel) {
 				ok = true
 			}
@@ -283,6 +292,20 @@ func (e *Engine) checkMounts(spec *sandbox.Spec) error {
 }
 
 func startsWithDotDot(rel string) bool { return len(rel) >= 3 && rel[:3] == "../" }
+
+// realRoots resolves the allowed mount roots the way host paths are resolved, so that the two
+// compare as real paths: on macOS /tmp and /var are symlinks into /private. A root that does
+// not exist (yet) is kept as written.
+func realRoots(roots []string) []string {
+	out := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if real, err := filepath.EvalSymlinks(r); err == nil {
+			r = real
+		}
+		out = append(out, filepath.Clean(r))
+	}
+	return out
+}
 
 // admit checks resources and acquires a macOS slot. Callers hold the store lock.
 func (e *Engine) admit(ctx context.Context, sb *sandbox.Sandbox) error {
@@ -325,7 +348,7 @@ func (e *Engine) save(sb *sandbox.Sandbox) error {
 	if err := e.Store.SaveSandbox(sb); err != nil {
 		return err
 	}
-	if e.Events != nil && prev != sb.State {
+	if e.Events != nil && prev != sb.State && sb.Pool == "" {
 		e.Events.Emit("sandbox."+string(sb.State), sb.ID, map[string]any{
 			"id": sb.ID, "name": sb.Spec.Name, "os": sb.Spec.OS, "state": sb.State, "reason": sb.StateReason, "previous": prev,
 		})
@@ -346,17 +369,17 @@ func (e *Engine) locked(fn func() error) error {
 // Create admits and boots a new sandbox synchronously. If capacity is exhausted and the
 // spec asks for queueing, the sandbox is persisted in state "queued" and returned.
 func (e *Engine) Create(ctx context.Context, spec sandbox.Spec) (*sandbox.Sandbox, error) {
-	sb, img, err := e.admitNew(ctx, spec)
+	sb, img, resume, err := e.admitNew(ctx, spec, "")
 	if err != nil || sb.State == sandbox.Queued {
 		return sb, err
 	}
-	return sb, e.boot(ctx, sb, img, false)
+	return sb, e.boot(ctx, sb, img, resume)
 }
 
 // CreateAsync validates and admits synchronously (so capacity errors are returned to the
 // caller) and boots in the background. done receives the boot result.
 func (e *Engine) CreateAsync(ctx context.Context, spec sandbox.Spec) (*sandbox.Sandbox, <-chan error, error) {
-	sb, img, err := e.admitNew(ctx, spec)
+	sb, img, resume, err := e.admitNew(ctx, spec, "")
 	done := make(chan error, 1)
 	if err != nil {
 		return sb, nil, err
@@ -366,19 +389,22 @@ func (e *Engine) CreateAsync(ctx context.Context, spec sandbox.Spec) (*sandbox.S
 		return sb, done, nil
 	}
 	cp := *sb
-	e.Go(func(bg context.Context) { done <- e.boot(bg, &cp, img, false) })
+	e.Go(func(bg context.Context) { done <- e.boot(bg, &cp, img, resume) })
 	return sb, done, nil
 }
 
-func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec) (*sandbox.Sandbox, image.Image, error) {
+// admitNew validates spec and admits a new sandbox. It takes over a matching warm-pool
+// sandbox when there is one (resume: the boot restores its saved memory). pool, when set,
+// creates a member of that warm pool instead.
+func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec, pool string) (*sandbox.Sandbox, image.Image, bool, error) {
 	var snap *sandbox.Snapshot
 	if spec.Source != nil && spec.Source.Snapshot != "" {
 		if e.Snapshots == nil {
-			return nil, image.Image{}, sandbox.ErrInvalid(errors.New("snapshots are not supported by this state store"))
+			return nil, image.Image{}, false, sandbox.ErrInvalid(errors.New("snapshots are not supported by this state store"))
 		}
 		var err error
 		if snap, err = e.Snapshots.GetSnapshot(spec.Source.Snapshot); err != nil {
-			return nil, image.Image{}, sandbox.ErrNotFound("snapshot", spec.Source.Snapshot)
+			return nil, image.Image{}, false, sandbox.ErrNotFound("snapshot", spec.Source.Snapshot)
 		}
 		spec.Image, spec.OS = snap.Image, snap.OS
 		r := &spec.Resources
@@ -394,46 +420,58 @@ func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec) (*sandbox.Sand
 	}
 	img, err := e.Images.Get(spec.Image)
 	if err != nil {
-		return nil, img, sandbox.ErrNotFound("image", spec.Image)
+		return nil, img, false, sandbox.ErrNotFound("image", spec.Image)
 	}
+	_ = e.Images.Touch(img.Digest, e.Now()) // the image cache policy keeps recently used images
 	e.ApplyDefaults(&spec, img)
 	spec.Image = img.Ref
 	if err := spec.Validate(); err != nil {
-		return nil, img, sandbox.ErrInvalid(err)
+		return nil, img, false, sandbox.ErrInvalid(err)
 	}
 	if string(spec.OS) != img.OS {
-		return nil, img, sandbox.ErrInvalid(fmt.Errorf("image %s is a %s image, spec asks for %s", img.Ref, img.OS, spec.OS))
+		return nil, img, false, sandbox.ErrInvalid(fmt.Errorf("image %s is a %s image, spec asks for %s", img.Ref, img.OS, spec.OS))
 	}
 	if err := e.checkMounts(&spec); err != nil {
-		return nil, img, sandbox.ErrInvalid(err)
+		return nil, img, false, sandbox.ErrInvalid(err)
 	}
 	d, err := e.driverFor(&sandbox.Sandbox{Spec: spec})
 	if err != nil {
-		return nil, img, err
+		return nil, img, false, err
 	}
 	if nc, ok := d.(driver.NetworkChecker); ok {
 		if err := nc.CheckNetwork(spec.Network.Profile); err != nil {
-			return nil, img, sandbox.ErrInvalid(err)
+			return nil, img, false, sandbox.ErrInvalid(err)
 		}
 	}
 	if _, err := PolicyFor(spec.Network); err != nil {
-		return nil, img, sandbox.ErrInvalid(err)
+		return nil, img, false, sandbox.ErrInvalid(err)
 	}
 	if e.Cfg.Network.Mode == "nat" && (len(spec.Network.Egress.Allow)+len(spec.Network.Egress.Deny) > 0) {
-		return nil, img, sandbox.ErrInvalid(errors.New("egress rules need network.mode = \"netstack\""))
+		return nil, img, false, sandbox.ErrInvalid(errors.New("egress rules need network.mode = \"netstack\""))
 	}
 	if c := d.Capabilities(ctx); !c.Available {
-		return nil, img, &sandbox.Problem{Type: sandbox.ProblemNoCapableNode, Title: "Driver unavailable", Status: 422, Detail: c.Name + ": " + c.Reason}
+		return nil, img, false, &sandbox.Problem{Type: sandbox.ProblemNoCapableNode, Title: "Driver unavailable", Status: 422, Detail: c.Name + ": " + c.Reason}
+	}
+	if pool == "" && snap == nil {
+		if sb, err := e.claimPooled(ctx, spec, img); err != nil || sb != nil {
+			if sb != nil {
+				e.createSpecPreviews(sb)
+			}
+			return sb, img, sb != nil, err
+		}
 	}
 	now := e.Now().UTC()
 	sb := &sandbox.Sandbox{
-		ID: ids.New(ids.Sandbox), Spec: spec, DesiredState: sandbox.Running,
+		ID: ids.New(ids.Sandbox), Spec: spec, DesiredState: sandbox.Running, ImageDigest: img.Digest, Pool: pool,
 		Generation: 1, NodeID: NodeID, CreatedAt: now, UpdatedAt: now, LastActivity: now,
 	}
 	if spec.Lifecycle.TTL > 0 {
 		sb.ExpiresAt = now.Add(spec.Lifecycle.TTL)
 	}
 	err = e.locked(func() error {
+		if err := e.checkNameFree(spec.Name, ""); err != nil {
+			return err
+		}
 		if aerr := e.admit(ctx, sb); aerr != nil {
 			if _, isProblem := sandbox.AsProblem(aerr); isProblem && spec.Scheduling.OnCapacity == "queue" && isCapacity(aerr) {
 				sb.State = sandbox.Queued
@@ -446,7 +484,7 @@ func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec) (*sandbox.Sand
 		return e.save(sb)
 	})
 	if err != nil {
-		return nil, img, err
+		return nil, img, false, err
 	}
 	if snap != nil && sb.State != sandbox.Queued {
 		if err := e.cloneFromSnapshot(sb, snap); err != nil {
@@ -455,14 +493,33 @@ func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec) (*sandbox.Sand
 				e.releaseSlot(ctx, sb)
 				return e.save(sb)
 			})
-			return sb, img, err
+			return sb, img, false, err
 		}
 	}
 	if sb.State == sandbox.Queued {
 		e.Log.Info("sandbox queued", "sandbox", sb.ID, "reason", sb.StateReason)
 	}
 	e.createSpecPreviews(sb)
-	return sb, img, nil
+	return sb, img, false, nil
+}
+
+// checkNameFree fails if a sandbox other than except already uses name. Callers hold the
+// store lock.
+func (e *Engine) checkNameFree(name, except string) error {
+	if name == "" {
+		return nil
+	}
+	all, err := e.Store.ListSandboxes(false)
+	if err != nil {
+		return err
+	}
+	for _, o := range all {
+		if o.Spec.Name == name && o.ID != except && o.State != sandbox.Destroyed {
+			return &sandbox.Problem{Type: sandbox.ProblemNameTaken, Title: "Name in use", Status: 409,
+				Detail: fmt.Sprintf("sandbox %s is already named %q", o.ID, name)}
+		}
+	}
+	return nil
 }
 
 func (e *Engine) isBooting(id string) bool {
@@ -540,6 +597,8 @@ func (e *Engine) boot(ctx context.Context, sb *sandbox.Sandbox, img image.Image,
 		}
 		sb.ObservedGen = sb.Generation
 		sb.LastActivity = e.Now().UTC()
+		sb.StartedAt = sb.LastActivity
+		sb.Restarts.LastError = ""
 		e.Log.Info("sandbox running", "sandbox", sb.ID, "os", sb.Spec.OS, "boot", e.Now().Sub(t0).Round(time.Millisecond), "ip", sb.GuestIP)
 		return e.save(sb)
 	})
@@ -583,8 +642,21 @@ func (e *Engine) Get(idOrName string) (*sandbox.Sandbox, error) {
 	return sb, err
 }
 
-// List returns sandboxes (optionally including destroyed tombstones).
-func (e *Engine) List(all bool) ([]*sandbox.Sandbox, error) { return e.Store.ListSandboxes(all) }
+// List returns sandboxes (optionally including destroyed tombstones), without warm-pool
+// members.
+func (e *Engine) List(all bool) ([]*sandbox.Sandbox, error) {
+	list, err := e.Store.ListSandboxes(all)
+	if err != nil {
+		return nil, err
+	}
+	out := list[:0]
+	for _, sb := range list {
+		if sb.Pool == "" { // warm-pool members are not anyone's sandboxes yet
+			out = append(out, sb)
+		}
+	}
+	return out, nil
+}
 
 // Start boots a stopped, sleeping, errored or queued sandbox synchronously.
 func (e *Engine) Start(ctx context.Context, idOrName string) (*sandbox.Sandbox, error) {
@@ -647,6 +719,7 @@ func (e *Engine) admitStart(ctx context.Context, idOrName string) (*sandbox.Sand
 			return sandbox.ErrState(err)
 		}
 		sb.DesiredState = sandbox.Running
+		sb.Restarts.NextAt = time.Time{} // started now, whoever asked
 		return e.save(sb)
 	})
 	return sb, img, resume, err
@@ -663,13 +736,27 @@ func (e *Engine) Stop(ctx context.Context, idOrName string, force bool) (*sandbo
 		return nil, err
 	}
 	if err := e.locked(func() error {
-		if sb.State == sandbox.Stopped || sb.State == sandbox.Sleeping {
+		if cur, err := e.Store.GetSandbox(sb.ID); err == nil {
+			*sb = *cur
+		}
+		switch sb.State {
+		case sandbox.Sleeping:
 			return nil
+		case sandbox.Stopped, sandbox.Error:
+			// No VM: settle on stopped, and cancel any pending automatic restart.
+			if sb.State == sandbox.Stopped && sb.DesiredState == sandbox.Stopped && sb.Restarts.NextAt.IsZero() {
+				return nil
+			}
+			if sb.State == sandbox.Error {
+				_ = sb.Transition(sandbox.Stopped, "", e.Now().UTC())
+			}
+			sb.DesiredState, sb.Restarts.NextAt = sandbox.Stopped, time.Time{}
+			return e.save(sb)
 		}
 		if err := sb.Transition(sandbox.Stopping, "", e.Now().UTC()); err != nil {
 			return sandbox.ErrState(err)
 		}
-		sb.DesiredState = sandbox.Stopped
+		sb.DesiredState, sb.Restarts.NextAt = sandbox.Stopped, time.Time{}
 		return e.save(sb)
 	}); err != nil {
 		return nil, err
@@ -851,6 +938,7 @@ type Capacity struct {
 	Used         scheduler.Usage        `json:"used"`
 	MemoryBudget uint64                 `json:"memoryBudget"`
 	Drivers      []driver.Capabilities  `json:"drivers"`
+	Pools        []PoolStatus           `json:"warmPools,omitempty"`
 }
 
 // Capacity returns the current capacity report.
@@ -870,5 +958,6 @@ func (e *Engine) Capacity(ctx context.Context) (Capacity, error) {
 	for _, os := range []sandbox.OS{sandbox.Linux, sandbox.MacOS} {
 		c.Drivers = append(c.Drivers, e.Drivers[os].Capabilities(ctx))
 	}
+	c.Pools = e.Pools()
 	return c, nil
 }

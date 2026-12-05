@@ -8,7 +8,7 @@ LDFLAGS   := -s -w -X github.com/swissmarley/tupac/internal/version.Version=$(VE
 BIN       := bin
 PREFIX    ?= /usr/local
 
-.PHONY: all build cli agents vmm bar sign install test test-race test-qemu proto lint clean kernel
+.PHONY: all build cli agents vmm bar package sign install test test-race test-qemu proto lint clean kernel
 
 all: build
 
@@ -34,7 +34,11 @@ vmm:
 
 ## bar: TupacBar.app menu bar app (macOS only)
 bar:
-	scripts/build-tupacbar.sh $(BIN)
+	VERSION=$(VERSION) scripts/build-tupacbar.sh $(BIN)
+
+## package: release archives in dist/ from a finished build (KERNEL=dir with the guest Image)
+package:
+	scripts/package-release.sh $(VERSION) $(KERNEL) dist
 
 ## sign: ad-hoc sign tupac-vmm with the virtualization entitlement (required by VZ)
 sign:
@@ -75,6 +79,7 @@ lint:
 	gofmt -l . | (! grep .)
 	$(GO) vet ./...
 	GOOS=darwin GOARCH=arm64 $(GO) vet ./...
+	$(GO) vet -tags qemu ./test/qemuboot/
 
 clean:
 	rm -rf $(BIN) dist swift/.build

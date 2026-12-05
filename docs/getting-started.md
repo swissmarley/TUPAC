@@ -1,11 +1,11 @@
 # Getting started
 
-This guide takes an Apple Silicon Mac from a fresh clone to running Linux and macOS
-sandboxes. It takes about 30 minutes, most of it downloading a macOS base image.
+This guide takes an Apple Silicon Mac from nothing to running Linux and macOS sandboxes. It
+takes about 30 minutes, most of it downloading a macOS base image.
 
-The examples use `tupac`. If you did not run `sudo make install`, use `bin/tupac` from the
-checkout instead: TUPAC finds its companion binaries (`tupacd`, `tupac-vmm`, the guest
-agents) next to the `tupac` binary you run.
+The examples use `tupac` as installed in `/usr/local/bin`. If you build from source and do
+not install, use `bin/tupac` from the checkout instead: TUPAC finds its companion binaries
+(`tupacd`, `tupac-vmm`, the guest agents) next to the `tupac` binary you run.
 
 ## Requirements
 
@@ -15,37 +15,52 @@ agents) next to the `tupac` binary you run.
 | macOS | 15 Sequoia or later | |
 | Memory | 16 GB | TUPAC keeps max(3.5 GiB, 20 %) for macOS itself; the rest is for guests |
 | Storage | an APFS volume | an external SSD is strongly recommended; a macOS base image needs ~30 GB |
-| Build tools | Xcode Command Line Tools (Swift 5.10+), Go 1.27+ | `xcode-select --install`, `brew install go` |
-| Linux guests | an arm64 kernel `Image` | built by CI or by `guest/kernel/build.sh` (step 4) |
+| Build tools | only to build from source: Xcode Command Line Tools (Swift 5.10+), Go 1.27+ | `xcode-select --install`, `brew install go` |
+| Linux guests | an arm64 kernel `Image` | shipped with each release; from source, see step 4 |
 
 TUPAC runs on the Mac itself; you can then use it from other devices through its API, the
 web dashboard or Tailscale.
 
-## 1. Build
+## 1. Install
+
+### From a release (recommended)
+
+Each [release](https://github.com/swissmarley/tupac/releases) ships the binaries built and
+signed for Apple Silicon, the Linux guest kernel and the TupacBar menu bar app:
+
+```sh
+curl -fLO https://github.com/swissmarley/tupac/releases/latest/download/tupac-darwin-arm64.tar.gz
+tar xzf tupac-darwin-arm64.tar.gz && (cd tupac-darwin-arm64 && sudo ./install.sh)
+tupac version
+tupac-vmm probe              # must print "vzSupported": true
+```
+
+`install.sh` puts the files in place, and running it again upgrades:
+
+| Installed to | What |
+|---|---|
+| `/usr/local/bin` | `tupac` (command line client), `tupacd` (the daemon: API, scheduler, networking, storage) and `tupac-vmm` (one process per VM, wraps Virtualization.framework; signed with the `com.apple.security.virtualization` entitlement) |
+| `/usr/local/libexec/tupac` | the guest agents: `tupac-agent-linux-arm64` (PID 1 of Linux microVMs) and `tupac-agent-darwin-arm64` (LaunchDaemon in macOS VMs) |
+| `/usr/local/share/tupac/guest` | the Linux guest kernel (`Image`), used by `tupac guest install` |
+| `/Applications` | TupacBar.app, the menu bar app (see [dashboard](dashboard.md); `NO_BAR=1` skips it) |
+
+The binaries are signed ad hoc, not notarized. A browser download is quarantined by macOS,
+which then refuses to run them; `install.sh` lifts the quarantine, and `curl` downloads are not
+quarantined. To check the download, fetch `SHA256SUMS` from the same release and run
+`grep darwin-arm64 SHA256SUMS | shasum -a 256 -c`.
+
+### From source
 
 ```sh
 git clone https://github.com/swissmarley/tupac.git
 cd tupac
-make build
+make build                   # bin/tupac, bin/tupacd, bin/tupac-vmm (signed), the agents
 bin/tupac-vmm probe          # must print "vzSupported": true
+sudo make install            # optional: binaries -> /usr/local/bin, agents -> /usr/local/libexec/tupac
+make bar                     # optional: bin/TupacBar.app (see dashboard.md)
 ```
 
-`make build` produces:
-
-| Binary | Role |
-|---|---|
-| `bin/tupac` | command line client |
-| `bin/tupacd` | the daemon: API, scheduler, networking, storage |
-| `bin/tupac-vmm` | one process per VM, wraps Virtualization.framework; ad-hoc signed with the `com.apple.security.virtualization` entitlement |
-| `bin/tupac-agent-linux-arm64` | guest agent for Linux microVMs (runs as PID 1) |
-| `bin/tupac-agent-darwin-arm64` | guest agent for macOS VMs (LaunchDaemon) |
-
-Optional:
-
-```sh
-sudo make install   # tupac, tupacd, tupac-vmm -> /usr/local/bin; agents -> /usr/local/libexec/tupac
-make bar            # bin/TupacBar.app, the menu bar app (see dashboard.md)
-```
+A source build has no Linux guest kernel: get one in step 4.
 
 ## 2. Prepare a storage volume
 
@@ -81,17 +96,21 @@ To run TUPAC 24/7 as a system service that starts at boot without anyone logged 
 
 ## 4. Your first Linux sandbox
 
-Linux microVMs boot a small TUPAC kernel. Get one in either of two ways:
+Linux microVMs boot a small TUPAC kernel, with the guest agent in an initramfs. A release
+ships the kernel, so one command installs both:
 
-- **From CI:** open the repository's *Actions* tab and pick the latest successful
-  `guest-artifacts` run. Download its artifact `tupac-guest-kernel-<version>` and unzip it.
-  It contains `Image`.
-- **Build it yourself:** see [guest/kernel/README.md](../guest/kernel/README.md).
+```sh
+tupac guest install
+```
+
+From source, pass a kernel `Image` instead: `tupac guest install --kernel path/to/Image`. Take
+it from a release (`tupac-guest-kernel-<linux version>-arm64.tar.gz`), from the latest
+successful `guest-artifacts` run in the repository's *Actions* tab, or build it yourself (see
+[guest/kernel/README.md](../guest/kernel/README.md)).
 
 Then:
 
 ```sh
-tupac guest install --kernel ~/Downloads/tupac-guest-kernel-6.12.10/Image
 tupac sandbox create --image alpine:3.20 --name a1
 tupac sandbox exec a1 -- uname -a
 tupac sandbox ssh a1                      # interactive shell (over vsock, no sshd needed)

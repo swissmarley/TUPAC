@@ -34,7 +34,10 @@ func toSandbox(sb *sandbox.Sandbox) types.Sandbox {
 		Scheduling: types.Scheduling{OnCapacity: sp.Scheduling.OnCapacity, QueueTimeout: types.Duration(sp.Scheduling.QueueTimeout),
 			Priority: sp.Scheduling.Priority, Node: sp.Scheduling.Node},
 		GuestIP: sb.GuestIP, NodeID: sb.NodeID, CreatedAt: sb.CreatedAt.UTC(), UpdatedAt: sb.UpdatedAt.UTC(),
-		ExpiresAt: tptr(sb.ExpiresAt), LastActivityAt: tptr(sb.LastActivity),
+		ExpiresAt: tptr(sb.ExpiresAt), LastActivityAt: tptr(sb.LastActivity), StartedAt: tptr(sb.StartedAt),
+	}
+	if r := sb.Restarts; r.Count > 0 || !r.NextAt.IsZero() {
+		out.Restarts = &types.RestartStatus{Count: r.Count, NextAt: tptr(r.NextAt), LastError: r.LastError}
 	}
 	for _, m := range sp.Mounts {
 		out.Mounts = append(out.Mounts, types.Mount{Volume: m.Volume, HostPath: m.HostPath, Target: m.Target, ReadOnly: m.ReadOnly})
@@ -97,7 +100,7 @@ func toSnapshot(sn *sandbox.Snapshot) types.Snapshot {
 }
 
 func toImage(i image.Image) types.Image {
-	out := types.Image{Ref: i.Ref, Digest: i.Digest, OS: i.OS, Arch: i.Arch, SizeBytes: i.SizeBytes, PulledAt: i.PulledAt.UTC()}
+	out := types.Image{Ref: i.Ref, Digest: i.Digest, OS: i.OS, Arch: i.Arch, SizeBytes: i.SizeBytes, PulledAt: i.PulledAt.UTC(), LastUsed: tptr(i.LastUsed)}
 	if i.MacOS != nil {
 		out.Source = i.MacOS.Source
 	}

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | r7 — implemented (engine, drivers, agent, API, SQLite, CLI, netstack, previews, PKI, Tailscale, dashboard, TupacBar, cluster); core engine validated on a Mac mini M1 (Linux and macOS sandboxes, the two-macOS-VM limit, sleep and wake). User documentation: [`docs/`](../README.md) |
+| **Status** | r8 — implemented (engine, drivers, agent, API, SQLite, CLI, netstack, previews, PKI, Tailscale, dashboard, TupacBar, cluster, shared directories and Rosetta in guests, restart policies, warm pools, image cache policy) and released as signed binaries on GitHub; core engine validated on a Mac mini M1 (Linux and macOS sandboxes, the two-macOS-VM limit, sleep and wake). User documentation: [`docs/`](../README.md) |
 | **Scope** | Whole system: compute, control plane, networking, storage, host ops, clustering |
 | **Targets** | macOS 15+ on Apple Silicon (`arm64`); feature-detected extras on macOS 26+ |
 | **Supersedes** | — |
@@ -79,7 +79,7 @@ blob retention), not the architecture: the same code scales up to larger Macs by
 | macOS SLA + VZ kernel enforcement: **max 2 concurrent macOS guests per host**, counted across *all* processes (Tart, UTM, …), not just ours | Three-layer enforcement (§6): controller accounting → worker hard semaphore → VZ start error treated as authoritative; `doctor` detects foreign macOS VMs |
 | Each VZ guest runs in a `com.apple.Virtualization.VirtualMachine` XPC process tied to the client process | `tupac-vmm` lifetime == VM lifetime; per-VM host CPU accounting must map XPC pids (best-effort), guest-side stats come from the agent |
 | Bridged networking requires the restricted `com.apple.vm.networking` entitlement | `bridge` profile = full-trust NAT (netstack or `VZNATNetworkDeviceAttachment`); true L2 bridging only for self-built binaries carrying an Apple-granted entitlement |
-| `com.apple.security.virtualization` entitlement required | `tupac-vmm` is signed with it (ad-hoc for dev builds, Developer ID + notarization for releases); `doctor` verifies the signature |
+| `com.apple.security.virtualization` entitlement required | `tupac-vmm` is signed with it (ad hoc, in source builds and in releases; Developer ID signing and notarization are future work); `doctor` verifies the signature |
 | `clonefile` works only within one APFS volume | Images, sandboxes, snapshots and volumes all live under one storage root; `doctor` checks `VOL_CAP_INT_CLONE` with a real probe clone |
 | Unix socket `sun_path` limit is 104 bytes on macOS | Runtime sockets live under a short fixed dir (`/var/tupac/run/<id>/`), never under the (long) storage path |
 | Nested virtualization: macOS-in-macOS-VM impossible; GitHub-hosted macOS runners are VMs | CI runs a `fake` driver; real-VM e2e tests run on a self-hosted Apple Silicon runner (§13) |
@@ -112,8 +112,8 @@ Consequences:
 - Memory overcommit stays at 1.0 by default; the balloon device is enabled so idle guests can
   be squeezed. On `warning` memory pressure, auto-sleep kicks in for the idlest sandbox
   (sleeping macOS VMs release both their slot and their RAM); on `critical`, admissions stop.
-- Linux warm pool default: **1 VM × 1 vCPU × 1 GiB** (the agent base image). Larger pools are
-  opt-in.
+- Linux warm pools are opt-in (`compute.linux.warm_pool`, none by default). Sleeping members
+  hold no RAM, only disk.
 
 **Disk budget** — after macOS itself, roughly 150–180 GB are realistically usable internally.
 Order-of-magnitude sizes on disk: macOS base image ~25–30 GB, an Xcode install ~40–60 GB,
@@ -281,7 +281,7 @@ sequenceDiagram
   S->>W: Assign(spec, generation=1)
   W->>W: image ensure, clonefile rootfs, resize, netstack endpoint + policy
   alt warm pool hit
-    W->>V: Adopt pooled VM, attach disk + identity, resume
+    W->>V: take over a sleeping pool member, resume from its saved state
   else cold
     W->>V: spawn tupac-vmm run --spec vmm.json
   end
@@ -323,7 +323,7 @@ stateDiagram-v2
   starting --> running: agent handshake OK
   running --> stopping: stop / TTL / delete
   stopping --> stopped: VM exited
-  stopped --> starting: start
+  stopped --> starting: start / restartPolicy always
   running --> snapshotting: snapshot
   snapshotting --> running: done
   running --> sleeping: auto-sleep / sleep (state saved to disk)
@@ -333,6 +333,7 @@ stateDiagram-v2
   restoring --> starting: disk + state swapped
   provisioning --> error
   starting --> error: boot timeout / VZ error
+  running --> stopped: guest shut down
   running --> error: VM crashed
   error --> starting: restartPolicy / manual start
   running --> destroying: delete
@@ -459,10 +460,12 @@ CI and API tests run against.
   (`EXT4_IOC_RESIZE_FS`, reading the true block count from the superblock). The agent lives in the
   initramfs and is copied to a tmpfs at `/.tupac`, so no tools disk is needed and images stay
   unmodified.
-- **Warm pool:** per `(image digest, cpu, memory)` class, N pre-booted VMs held `paused` with an
-  unbound disk slot; assignment attaches identity + network policy (policy lives in our netstack,
-  so it is mutable at assignment time). Pool sizes are config-driven (default 0; 2 for the
-  default agent image on the assumed 48 GB host).
+- **Warm pool:** per `(image digest, cpu, memory)` class, N sandboxes booted once and put to
+  sleep (memory saved to disk), so they hold no CPU or RAM. A create of the same class (same
+  disk size, no volumes or Rosetta, whose devices a saved VM lacks) takes one over under its
+  own spec and wakes it; `Configure` applies the identity, and the network policy lives in our
+  netstack, so it is set at take-over. tupacd refills the pools in the background and replaces
+  members of an older image digest. Pool sizes are config-driven (default: none).
 - **Optional:** Rosetta for Linux (`VZLinuxRosettaDirectoryShare`) for amd64 binaries;
   virtio-fs workspace mounts.
 
@@ -675,7 +678,6 @@ Available from CLI (`tupac panic`), menu bar (confirm dialog) and dashboard. Re-
 ├── sandboxes/<id>/        disk.img (clone), aux.img, machine-id.bin, state.vzsave, logs/
 ├── snapshots/<id>/        disk.img (clone), state.vzsave, meta.json
 ├── volumes/<name>/        directory (virtio-fs) or volume.ext4
-├── pools/<class>/         warm-pool disks
 └── trash/                 pending deletion
 /var/tupac/run/<id>/       spec.json, record.json, exit.json, vmm.log, ctl.sock, agent.sock (short paths)
 ```
@@ -747,7 +749,7 @@ max_slots = 2             # clamped to 2
 default_cpu = 4
 default_memory = "4GiB"
 [compute.linux]
-warm_pool = [{ image = "ghcr.io/swissmarley/tupac-agent-base:24.04", cpu = 1, memory = "1GiB", size = 1 }]
+warm_pool = [{ image = "ubuntu:24.04", cpu = 1, memory = "1GiB", size = 1 }]
 
 [resources]
 memory_reserve = "3.5GiB"   # effective: max(this, 20% of RAM)
@@ -839,7 +841,7 @@ TUPAC/
 │   ├── ci-macos.yml                 # Go darwin build + Swift build/test (macos-15, no VMs)
 │   ├── guest-artifacts.yml          # kernel, initramfs, agent → OCI artifacts (linux/arm64)
 │   ├── e2e.yml                      # real VMs on self-hosted Apple Silicon runner
-│   └── release.yml                  # sign, notarize, Homebrew tap
+│   └── release.yml                  # kernel + QEMU boot, macOS build (signed ad hoc), GitHub release
 ├── api/
 │   ├── openapi/tupac.v1.yaml        # REST/WS contract (source of truth)
 │   ├── proto/agent/v1/agent.proto   # host ⇄ guest agent (gRPC over vsock)
@@ -914,7 +916,7 @@ TUPAC/
 │   ├── qemuboot/                    # boots the real guest stack in QEMU (build tag qemu)
 │   ├── e2e/                         # Go, build tag e2e
 │   └── fixtures/
-└── scripts/                         # sign.sh, dev-setup.sh, release.sh
+└── scripts/                         # build-tupacbar.sh, package-release.sh, install-release.sh
 ```
 
 ---

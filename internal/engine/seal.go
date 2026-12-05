@@ -74,6 +74,7 @@ func (e *Engine) SealMacOS(ctx context.Context, ref, newRef string, opt SealOpti
 	if img.OS != image.MacOS {
 		return image.Image{}, fmt.Errorf("seal: %s is not a macOS image", ref)
 	}
+	_ = e.Images.Touch(img.Digest, e.Now()) // the image cache policy leaves it alone meanwhile
 
 	// With the netstack the seal VM gets its address from the netstack's DHCP and is reached
 	// over SSH from inside its own network: no internet access is needed (isolated). With

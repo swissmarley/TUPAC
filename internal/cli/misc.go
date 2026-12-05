@@ -64,6 +64,10 @@ func (a *App) statusCmd() *cobra.Command {
 				}
 				fmt.Fprintf(a.Out, "driver:      %-9s %s\n", d.Name, st)
 			}
+			for _, p := range capy.WarmPools {
+				fmt.Fprintf(a.Out, "warm pool:   %s, %d vCPU, %s: %d/%d ready\n",
+					p.Image, p.CPU, config.ByteSize(p.MemoryMiB<<20).Human(), p.Ready, p.Size)
+			}
 			if capy.Frozen {
 				fmt.Fprintln(a.Out, "KILL SWITCH ENGAGED: admissions are frozen (tupac panic --release)")
 			}
@@ -150,6 +154,33 @@ func (a *App) imageCmd() *cobra.Command {
 			return cl.DeleteImage(cmd.Context(), args[0])
 		},
 	}
+	prune := &cobra.Command{
+		Use:   "prune",
+		Short: "Remove the images no sandbox, snapshot or warm pool uses (sealed images stay)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cl, err := a.client(cmd.Context())
+			if err != nil {
+				return err
+			}
+			res, err := cl.PruneImages(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if a.g.jsonOut {
+				return a.printJSON(res)
+			}
+			for _, i := range res.Removed {
+				name := strings.Join(i.Refs, ", ")
+				if name == "" {
+					name = i.Digest
+				}
+				fmt.Fprintf(a.Out, "removed %s (%s)\n", name, config.ByteSize(i.Bytes).Human())
+			}
+			fmt.Fprintf(a.Out, "%d images removed, %s freed\n", len(res.Removed), config.ByteSize(res.FreedBytes).Human())
+			return nil
+		},
+	}
 	var seal types.SealImageRequest
 	sealCmd := &cobra.Command{
 		Use:   "seal REF --as NEWREF",
@@ -178,7 +209,7 @@ func (a *App) imageCmd() *cobra.Command {
 	sealCmd.Flags().StringVar(&seal.As, "as", "", "reference for the sealed image (required)")
 	sealCmd.Flags().StringVar(&seal.SSHUser, "ssh-user", "admin", "SSH user of the base image")
 	sealCmd.Flags().StringVar(&seal.SSHPassword, "ssh-password", "admin", "SSH password of the base image")
-	c.AddCommand(pull, ls, rm, sealCmd)
+	c.AddCommand(pull, ls, rm, prune, sealCmd)
 	return c
 }
 

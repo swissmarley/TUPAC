@@ -345,19 +345,35 @@ func every(ctx context.Context, wg *sync.WaitGroup, interval time.Duration, fn f
 // startLoops runs periodic maintenance (RFC 0001 §9.5).
 func (d *Daemon) startLoops(ctx context.Context, wg *sync.WaitGroup) {
 	e := d.Engine
+	// Warm pools fill in the background: a member takes a pull, a boot and a sleep.
+	fillPools := func() { e.Go(e.FillPools) }
+	fillPools()
+	// VMs that end on their own are noticed within seconds, so restart policies act promptly.
+	every(ctx, wg, 5*time.Second, func(ctx context.Context) {
+		e.CheckExits(ctx)
+		e.RestartDue(ctx)
+	})
 	every(ctx, wg, 30*time.Second, func(ctx context.Context) {
 		destroyed, slept := e.ReapExpired(ctx)
 		if len(destroyed)+len(slept) > 0 {
 			d.Log.Info("lifecycle reaper", "destroyed", destroyed, "slept", slept)
 		}
 		e.DispatchQueue(ctx)
+		fillPools()
 	})
 	every(ctx, wg, 2*time.Minute, func(ctx context.Context) {
 		if _, err := e.Recover(ctx); err != nil {
 			d.Log.Error("periodic recover", "err", err)
 		}
 	})
+	enforceImageCache := func() {
+		if _, err := e.EnforceImageCache(); err != nil {
+			d.Log.Error("image cache policy", "err", err)
+		}
+	}
+	e.Go(func(context.Context) { enforceImageCache() })
 	every(ctx, wg, time.Hour, func(ctx context.Context) {
+		enforceImageCache()
 		_, _ = e.Storage.EmptyTrash(d.Cfg.Storage.TrashGrace.D())
 		_, _ = d.Store.PruneTombstones(7*24*time.Hour, time.Now())
 		_, _ = d.Store.PruneEvents(time.Now().Add(-30 * 24 * time.Hour))

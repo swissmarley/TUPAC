@@ -615,7 +615,7 @@ func (d *Doctor) checkGuest() []Result {
 	if d.GuestAssets == nil {
 		r.Status = Skip
 	} else if err := d.GuestAssets(); err != nil {
-		r.Status, r.Detail, r.Hint = Warn, "not installed", "`tupac guest install --kernel <Image>` (see guest/kernel/README.md)"
+		r.Status, r.Detail, r.Hint = Warn, "not installed", "`tupac guest install` (from source: `--kernel <Image>`, see guest/kernel/README.md)"
 	} else {
 		r.Status, r.Detail = OK, "installed"
 	}

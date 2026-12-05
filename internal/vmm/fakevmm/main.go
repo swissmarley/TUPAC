@@ -11,6 +11,9 @@
 //
 //	TUPAC_FAKE_MACOS_LIMIT=N  exit with code 12 if N other macOS fake VMs are running
 //	TUPAC_FAKE_BOOT_DELAY=D   stay in "starting" for duration D
+//
+// Mount requests to the agent are checked against the spec's shares and recorded in
+// mounts.json next to the spec, instead of mounting anything on the host.
 package main
 
 import (
@@ -26,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	agentv1 "github.com/swissmarley/tupac/api/gen/agent/v1"
 	"github.com/swissmarley/tupac/internal/agent"
 	"github.com/swissmarley/tupac/internal/logging"
 	"github.com/swissmarley/tupac/internal/vmm"
@@ -86,6 +90,10 @@ func main() {
 	// A guest power-off ends the fake VM instead of touching the host.
 	as.PowerOff = func(bool) error { f.exit(vmm.ExitClean, "guest-poweroff", ""); return nil }
 	as.SetHostname = func(string) error { return nil } // never rename the host
+	as.SetClock = func(time.Time) error { return nil } // nor set its clock
+	as.ApplyMounts = func(mounts []*agentv1.ShareMount, rosettaTag string) error {
+		return recordMounts(spec, filepath.Join(filepath.Dir(*specPath), "mounts.json"), mounts, rosettaTag)
+	}
 	go as.Serve(al)
 
 	_ = os.Remove(spec.Control.Socket)
@@ -119,6 +127,47 @@ func main() {
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	<-sigs
 	f.exit(vmm.ExitClean, "signal", "terminated")
+}
+
+// MountRecord is what mounts.json holds: the last request, and how many were made over the
+// sandbox's boots and wakes.
+type MountRecord struct {
+	Calls   int             `json:"calls"`
+	Mounts  []RecordedShare `json:"mounts"`
+	Rosetta string          `json:"rosetta,omitempty"`
+}
+
+// RecordedShare is one requested mount.
+type RecordedShare struct {
+	Tag      string `json:"tag"`
+	Target   string `json:"target"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
+}
+
+// recordMounts fails as a guest would for a tag no virtio-fs device has, and records the
+// request otherwise.
+func recordMounts(spec vmm.Spec, path string, mounts []*agentv1.ShareMount, rosettaTag string) error {
+	tags := map[string]bool{}
+	for _, sh := range spec.Shares {
+		tags[sh.Tag] = true
+	}
+	if spec.Linux != nil && spec.Linux.Rosetta {
+		tags[vmm.RosettaShareTag] = true
+	}
+	var rec MountRecord
+	_ = vmm.ReadJSON(path, &rec)
+	rec.Calls++
+	rec.Mounts, rec.Rosetta = nil, rosettaTag
+	for _, m := range mounts {
+		if !tags[m.Tag] {
+			return fmt.Errorf("mount %s: no virtio-fs device has this tag", m.Tag)
+		}
+		rec.Mounts = append(rec.Mounts, RecordedShare{Tag: m.Tag, Target: m.Target, ReadOnly: m.ReadOnly})
+	}
+	if rosettaTag != "" && !tags[rosettaTag] {
+		return fmt.Errorf("rosetta: no virtio-fs device has tag %s", rosettaTag)
+	}
+	return vmm.WriteJSON(path, rec)
 }
 
 // machineID reads the identifier in path, creating it with def if the file does not exist.

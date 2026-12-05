@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/swissmarley/tupac/internal/driver"
 	"github.com/swissmarley/tupac/internal/driver/vz"
 	"github.com/swissmarley/tupac/internal/sandbox"
 	"github.com/swissmarley/tupac/internal/vmm"
@@ -14,6 +13,7 @@ import (
 type RecoveryReport struct {
 	Adopted        []string `json:"adopted"`        // running VMs re-attached
 	Crashed        []string `json:"crashed"`        // VMs that died while we were away
+	GuestStopped   []string `json:"guestStopped"`   // VMs whose guest shut down on its own
 	Interrupted    []string `json:"interrupted"`    // provisioning/starting that never finished
 	Saved          []string `json:"saved"`          // VMs that exited after saving state
 	LeasesFreed    []string `json:"leasesFreed"`    // slot leases without a VM-holding sandbox
@@ -58,27 +58,14 @@ func (e *Engine) Recover(ctx context.Context) (RecoveryReport, error) {
 				}
 				rep.Adopted = append(rep.Adopted, sb.ID)
 			case sb.State.HasVM() && !alive:
-				code, xreason, ok := 0, "", false
-				if ins, isIns := e.Drivers[sb.Spec.OS].(driver.ExitInspector); isIns {
-					code, xreason, ok = ins.LastExit(sb)
-				}
-				switch {
-				case ok && code == vmm.ExitSaved && sb.State != sandbox.Starting:
-					sb.State, sb.StateReason = sandbox.Sleeping, "saved"
+				switch e.reapVM(ctx, sb, now) {
+				case vmSaved:
 					rep.Saved = append(rep.Saved, sb.ID)
-				case ok && code == vmm.ExitClean && sb.State == sandbox.Stopping:
-					sb.State, sb.StateReason = sandbox.Stopped, ""
-				default:
-					reason := "vmm_lost" // host reboot or hard crash: no exit file written
-					if ok {
-						reason = "vmm_exited: " + xreason
-					}
-					sb.State, sb.StateReason = sandbox.Error, reason
+				case vmGuestStopped:
+					rep.GuestStopped = append(rep.GuestStopped, sb.ID)
+				case vmFailed:
 					rep.Crashed = append(rep.Crashed, sb.ID)
 				}
-				sb.UpdatedAt = now
-				e.releaseSlot(ctx, sb)
-				e.detachNet(sb.ID)
 				if err := e.save(sb); err != nil {
 					return err
 				}
@@ -142,6 +129,7 @@ func (e *Engine) Recover(ctx context.Context) (RecoveryReport, error) {
 	}
 	rep.TrashedEntries, _ = e.Storage.EmptyTrash(e.Cfg.Storage.TrashGrace.D())
 	e.DispatchQueue(ctx)
+	e.RestartDue(ctx) // after a host reboot, this brings back the sandboxes that want it
 	return rep, nil
 }
 

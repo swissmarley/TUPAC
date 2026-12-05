@@ -5,6 +5,7 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 )
@@ -44,11 +45,11 @@ var transitions = map[State][]State{
 	Queued:       {Provisioning, Destroyed, Destroying},
 	Provisioning: {Starting, Error, Destroying},
 	Starting:     {Running, Error, Stopping, Destroying},
-	Running:      {Stopping, Snapshotting, Sleeping, Error, Destroying},
+	Running:      {Stopping, Stopped, Snapshotting, Sleeping, Error, Destroying}, // Stopped: the guest shut down
 	Stopping:     {Stopped, Error, Destroying},
 	Stopped:      {Starting, Restoring, Destroying, Queued},
 	Sleeping:     {Starting, Restoring, Destroying, Stopped, Queued},
-	Snapshotting: {Running, Error, Destroying},
+	Snapshotting: {Running, Stopped, Error, Destroying},
 	Restoring:    {Starting, Stopped, Sleeping, Error, Destroying},
 	Error:        {Starting, Destroying, Stopped},
 	Destroying:   {Destroyed, Error},
@@ -227,7 +228,7 @@ func (s *Spec) Validate() error {
 		errs = append(errs, fmt.Errorf("scheduling.onCapacity must be reject|queue, got %q", s.Scheduling.OnCapacity))
 	}
 	switch s.Lifecycle.RestartPolicy {
-	case "", "never", "on-failure", "always":
+	case "", RestartNever, RestartOnFailure, RestartAlways:
 	default:
 		errs = append(errs, fmt.Errorf("lifecycle.restartPolicy invalid: %q", s.Lifecycle.RestartPolicy))
 	}
@@ -237,15 +238,53 @@ func (s *Spec) Validate() error {
 	if len(s.Toolchains) > 0 && s.OS != MacOS {
 		errs = append(errs, errors.New("toolchains are only available for macos sandboxes"))
 	}
+	targets := map[string]bool{}
 	for i, m := range s.Mounts {
 		if (m.Volume == "") == (m.HostPath == "") {
 			errs = append(errs, fmt.Errorf("mounts[%d]: exactly one of volume or hostPath is required", i))
 		}
-		if !strings.HasPrefix(m.Target, "/") {
-			errs = append(errs, fmt.Errorf("mounts[%d]: target must be absolute", i))
+		if err := s.checkTarget(m.Target); err != nil {
+			errs = append(errs, fmt.Errorf("mounts[%d]: %w", i, err))
+		} else if t := path.Clean(m.Target); targets[t] {
+			errs = append(errs, fmt.Errorf("mounts[%d]: another mount already targets %s", i, t))
+		} else {
+			targets[t] = true
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Guest paths a Linux share must not be mounted at or under: the kernel's filesystems and
+// the agent's own tmpfs.
+var linuxReservedTargets = []string{"/proc", "/sys", "/dev", "/.tupac"}
+
+// Writable places of a macOS guest: everything else is on the read-only system volume.
+var macOSMountRoots = []string{"/Users", "/Volumes", "/Applications", "/Library", "/opt", "/usr/local", "/private", "/tmp", "/var"}
+
+// checkTarget validates where a share is mounted inside the guest.
+func (s *Spec) checkTarget(target string) error {
+	t := path.Clean(target)
+	switch {
+	case !strings.HasPrefix(target, "/"):
+		return errors.New("target must be absolute")
+	case t == "/":
+		return errors.New("target must not be /")
+	case s.OS == Linux:
+		for _, r := range linuxReservedTargets {
+			if t == r || strings.HasPrefix(t, r+"/") {
+				return fmt.Errorf("target %s is reserved inside the guest", t)
+			}
+		}
+	case s.OS == MacOS:
+		for _, r := range macOSMountRoots {
+			if strings.HasPrefix(t, r+"/") {
+				return nil
+			}
+		}
+		return fmt.Errorf("target %s is on the read-only macOS system volume: use a path inside %s",
+			t, strings.Join(macOSMountRoots, ", "))
+	}
+	return nil
 }
 
 // Sandbox is the persisted record of a sandbox.
@@ -264,6 +303,64 @@ type Sandbox struct {
 	ExpiresAt    time.Time `json:"expiresAt,omitempty"`
 	LastActivity time.Time `json:"lastActivityAt,omitempty"`
 	GuestIP      string    `json:"guestIP,omitempty"`
+	// ImageDigest is the digest of the image the sandbox's disk was made from.
+	ImageDigest string `json:"imageDigest,omitempty"`
+	// Pool is set while the sandbox waits, asleep, in a warm pool (compute.linux.warm_pool)
+	// for a create to claim it. Pooled sandboxes are not listed.
+	Pool string `json:"pool,omitempty"`
+	// StartedAt is when the sandbox last reached running.
+	StartedAt time.Time `json:"startedAt,omitempty"`
+	// Restarts tracks automatic restarts under lifecycle.restartPolicy.
+	Restarts RestartState `json:"restarts"`
+}
+
+// Restart policies (lifecycle.restartPolicy).
+const (
+	RestartNever     = "never"      // the default
+	RestartOnFailure = "on-failure" // restart when the VM fails or vanishes
+	RestartAlways    = "always"     // also restart when the guest shuts itself down
+)
+
+// RestartState tracks automatic restarts.
+type RestartState struct {
+	// Count is the number of automatic restarts so far.
+	Count int `json:"count,omitempty"`
+	// Streak counts the restarts since the sandbox last ran for RestartResetAfter. It sets
+	// the backoff before the next one.
+	Streak int `json:"streak,omitempty"`
+	// NextAt is when the next automatic restart is due; zero when none is.
+	NextAt time.Time `json:"nextAt,omitempty"`
+	// LastError is why the last automatic restart failed, if it did.
+	LastError string `json:"lastError,omitempty"`
+}
+
+// RestartResetAfter is how long a sandbox must run after a restart to start a new streak.
+const RestartResetAfter = 10 * time.Minute
+
+// RestartBackoff is the wait before an automatic restart that follows streak restarts in a
+// row: none for the first, then 10 seconds, doubling up to 5 minutes.
+func RestartBackoff(streak int) time.Duration {
+	if streak <= 0 {
+		return 0
+	}
+	d := 10 * time.Second
+	for i := 1; i < streak && d < 5*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 5*time.Minute)
+}
+
+// WantsRestart reports whether the restart policy restarts a sandbox whose VM ended without
+// TUPAC asking. failed tells a failure (an error exit, or a VM that vanished) from a guest
+// that shut itself down.
+func (s *Spec) WantsRestart(failed bool) bool {
+	switch s.Lifecycle.RestartPolicy {
+	case RestartAlways:
+		return true
+	case RestartOnFailure:
+		return failed
+	}
+	return false
 }
 
 // Transition moves the sandbox to state "to" if allowed, updating timestamps.

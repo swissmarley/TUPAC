@@ -222,14 +222,23 @@ func (x *InfoResponse) GetIpAddresses() []string {
 }
 
 type ConfigureRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Hostname      string                 `protobuf:"bytes,1,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	Env           map[string]string      `protobuf:"bytes,2,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // defaults merged into every exec
-	DefaultUser   string                 `protobuf:"bytes,3,opt,name=default_user,json=defaultUser,proto3" json:"default_user,omitempty"`
-	DefaultCwd    string                 `protobuf:"bytes,4,opt,name=default_cwd,json=defaultCwd,proto3" json:"default_cwd,omitempty"`
-	SandboxId     string                 `protobuf:"bytes,5,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Hostname    string                 `protobuf:"bytes,1,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	Env         map[string]string      `protobuf:"bytes,2,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // defaults merged into every exec
+	DefaultUser string                 `protobuf:"bytes,3,opt,name=default_user,json=defaultUser,proto3" json:"default_user,omitempty"`
+	DefaultCwd  string                 `protobuf:"bytes,4,opt,name=default_cwd,json=defaultCwd,proto3" json:"default_cwd,omitempty"`
+	SandboxId   string                 `protobuf:"bytes,5,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	// Directory shares to mount. Configure runs on every start and wake, so mounting is
+	// idempotent: a share already mounted at its target is left as it is.
+	Mounts []*ShareMount `protobuf:"bytes,6,rep,name=mounts,proto3" json:"mounts,omitempty"`
+	// Linux: virtio-fs tag of the Rosetta share. The agent mounts it and registers Rosetta
+	// with binfmt_misc as the handler for x86_64 ELF binaries. Empty: no Rosetta.
+	RosettaTag string `protobuf:"bytes,7,opt,name=rosetta_tag,json=rosettaTag,proto3" json:"rosetta_tag,omitempty"`
+	// The host's clock (Unix nanoseconds). A guest woken from a saved state resumes with the
+	// time it was saved at; the agent sets the guest clock when it is off by over a second.
+	HostTimeUnixNano int64 `protobuf:"varint,8,opt,name=host_time_unix_nano,json=hostTimeUnixNano,proto3" json:"host_time_unix_nano,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ConfigureRequest) Reset() {
@@ -297,15 +306,100 @@ func (x *ConfigureRequest) GetSandboxId() string {
 	return ""
 }
 
-type ConfigureResponse struct {
+func (x *ConfigureRequest) GetMounts() []*ShareMount {
+	if x != nil {
+		return x.Mounts
+	}
+	return nil
+}
+
+func (x *ConfigureRequest) GetRosettaTag() string {
+	if x != nil {
+		return x.RosettaTag
+	}
+	return ""
+}
+
+func (x *ConfigureRequest) GetHostTimeUnixNano() int64 {
+	if x != nil {
+		return x.HostTimeUnixNano
+	}
+	return 0
+}
+
+// ShareMount mounts the virtio-fs share `tag` at `target` inside the guest.
+type ShareMount struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tag           string                 `protobuf:"bytes,1,opt,name=tag,proto3" json:"tag,omitempty"`
+	Target        string                 `protobuf:"bytes,2,opt,name=target,proto3" json:"target,omitempty"` // absolute guest path, created if missing
+	ReadOnly      bool                   `protobuf:"varint,3,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ShareMount) Reset() {
+	*x = ShareMount{}
+	mi := &file_agent_v1_agent_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ShareMount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ShareMount) ProtoMessage() {}
+
+func (x *ShareMount) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ShareMount.ProtoReflect.Descriptor instead.
+func (*ShareMount) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ShareMount) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *ShareMount) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *ShareMount) GetReadOnly() bool {
+	if x != nil {
+		return x.ReadOnly
+	}
+	return false
+}
+
+type ConfigureResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Set by agents that apply `mounts` and `rosetta_tag`. An older agent ignores both fields
+	// and leaves this false.
+	MountsApplied bool `protobuf:"varint,1,opt,name=mounts_applied,json=mountsApplied,proto3" json:"mounts_applied,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ConfigureResponse) Reset() {
 	*x = ConfigureResponse{}
-	mi := &file_agent_v1_agent_proto_msgTypes[4]
+	mi := &file_agent_v1_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -317,7 +411,7 @@ func (x *ConfigureResponse) String() string {
 func (*ConfigureResponse) ProtoMessage() {}
 
 func (x *ConfigureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[4]
+	mi := &file_agent_v1_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -330,7 +424,14 @@ func (x *ConfigureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigureResponse.ProtoReflect.Descriptor instead.
 func (*ConfigureResponse) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{4}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ConfigureResponse) GetMountsApplied() bool {
+	if x != nil {
+		return x.MountsApplied
+	}
+	return false
 }
 
 type ExecStart struct {
@@ -351,7 +452,7 @@ type ExecStart struct {
 
 func (x *ExecStart) Reset() {
 	*x = ExecStart{}
-	mi := &file_agent_v1_agent_proto_msgTypes[5]
+	mi := &file_agent_v1_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -363,7 +464,7 @@ func (x *ExecStart) String() string {
 func (*ExecStart) ProtoMessage() {}
 
 func (x *ExecStart) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[5]
+	mi := &file_agent_v1_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -376,7 +477,7 @@ func (x *ExecStart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecStart.ProtoReflect.Descriptor instead.
 func (*ExecStart) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{5}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ExecStart) GetArgv() []string {
@@ -452,7 +553,7 @@ type Resize struct {
 
 func (x *Resize) Reset() {
 	*x = Resize{}
-	mi := &file_agent_v1_agent_proto_msgTypes[6]
+	mi := &file_agent_v1_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -464,7 +565,7 @@ func (x *Resize) String() string {
 func (*Resize) ProtoMessage() {}
 
 func (x *Resize) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[6]
+	mi := &file_agent_v1_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -477,7 +578,7 @@ func (x *Resize) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Resize.ProtoReflect.Descriptor instead.
 func (*Resize) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Resize) GetRows() uint32 {
@@ -510,7 +611,7 @@ type ExecClientMsg struct {
 
 func (x *ExecClientMsg) Reset() {
 	*x = ExecClientMsg{}
-	mi := &file_agent_v1_agent_proto_msgTypes[7]
+	mi := &file_agent_v1_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -522,7 +623,7 @@ func (x *ExecClientMsg) String() string {
 func (*ExecClientMsg) ProtoMessage() {}
 
 func (x *ExecClientMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[7]
+	mi := &file_agent_v1_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -535,7 +636,7 @@ func (x *ExecClientMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecClientMsg.ProtoReflect.Descriptor instead.
 func (*ExecClientMsg) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ExecClientMsg) GetMsg() isExecClientMsg_Msg {
@@ -636,7 +737,7 @@ type ExitStatus struct {
 
 func (x *ExitStatus) Reset() {
 	*x = ExitStatus{}
-	mi := &file_agent_v1_agent_proto_msgTypes[8]
+	mi := &file_agent_v1_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -648,7 +749,7 @@ func (x *ExitStatus) String() string {
 func (*ExitStatus) ProtoMessage() {}
 
 func (x *ExitStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[8]
+	mi := &file_agent_v1_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -661,7 +762,7 @@ func (x *ExitStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExitStatus.ProtoReflect.Descriptor instead.
 func (*ExitStatus) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{8}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ExitStatus) GetCode() int32 {
@@ -707,7 +808,7 @@ type ExecServerMsg struct {
 
 func (x *ExecServerMsg) Reset() {
 	*x = ExecServerMsg{}
-	mi := &file_agent_v1_agent_proto_msgTypes[9]
+	mi := &file_agent_v1_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -719,7 +820,7 @@ func (x *ExecServerMsg) String() string {
 func (*ExecServerMsg) ProtoMessage() {}
 
 func (x *ExecServerMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[9]
+	mi := &file_agent_v1_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -732,7 +833,7 @@ func (x *ExecServerMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecServerMsg.ProtoReflect.Descriptor instead.
 func (*ExecServerMsg) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{9}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ExecServerMsg) GetMsg() isExecServerMsg_Msg {
@@ -815,7 +916,7 @@ type PathRequest struct {
 
 func (x *PathRequest) Reset() {
 	*x = PathRequest{}
-	mi := &file_agent_v1_agent_proto_msgTypes[10]
+	mi := &file_agent_v1_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -827,7 +928,7 @@ func (x *PathRequest) String() string {
 func (*PathRequest) ProtoMessage() {}
 
 func (x *PathRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[10]
+	mi := &file_agent_v1_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -840,7 +941,7 @@ func (x *PathRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PathRequest.ProtoReflect.Descriptor instead.
 func (*PathRequest) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{10}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PathRequest) GetPath() string {
@@ -868,7 +969,7 @@ type FileInfo struct {
 
 func (x *FileInfo) Reset() {
 	*x = FileInfo{}
-	mi := &file_agent_v1_agent_proto_msgTypes[11]
+	mi := &file_agent_v1_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -880,7 +981,7 @@ func (x *FileInfo) String() string {
 func (*FileInfo) ProtoMessage() {}
 
 func (x *FileInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[11]
+	mi := &file_agent_v1_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -893,7 +994,7 @@ func (x *FileInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileInfo.ProtoReflect.Descriptor instead.
 func (*FileInfo) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{11}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *FileInfo) GetName() string {
@@ -976,7 +1077,7 @@ type ListDirResponse struct {
 
 func (x *ListDirResponse) Reset() {
 	*x = ListDirResponse{}
-	mi := &file_agent_v1_agent_proto_msgTypes[12]
+	mi := &file_agent_v1_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -988,7 +1089,7 @@ func (x *ListDirResponse) String() string {
 func (*ListDirResponse) ProtoMessage() {}
 
 func (x *ListDirResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[12]
+	mi := &file_agent_v1_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1001,7 +1102,7 @@ func (x *ListDirResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDirResponse.ProtoReflect.Descriptor instead.
 func (*ListDirResponse) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{12}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListDirResponse) GetEntries() []*FileInfo {
@@ -1029,7 +1130,7 @@ type ReadFileRequest struct {
 
 func (x *ReadFileRequest) Reset() {
 	*x = ReadFileRequest{}
-	mi := &file_agent_v1_agent_proto_msgTypes[13]
+	mi := &file_agent_v1_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1041,7 +1142,7 @@ func (x *ReadFileRequest) String() string {
 func (*ReadFileRequest) ProtoMessage() {}
 
 func (x *ReadFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[13]
+	mi := &file_agent_v1_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1054,7 +1155,7 @@ func (x *ReadFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFileRequest.ProtoReflect.Descriptor instead.
 func (*ReadFileRequest) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{13}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ReadFileRequest) GetPath() string {
@@ -1087,7 +1188,7 @@ type Chunk struct {
 
 func (x *Chunk) Reset() {
 	*x = Chunk{}
-	mi := &file_agent_v1_agent_proto_msgTypes[14]
+	mi := &file_agent_v1_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1099,7 +1200,7 @@ func (x *Chunk) String() string {
 func (*Chunk) ProtoMessage() {}
 
 func (x *Chunk) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[14]
+	mi := &file_agent_v1_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1112,7 +1213,7 @@ func (x *Chunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Chunk.ProtoReflect.Descriptor instead.
 func (*Chunk) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{14}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Chunk) GetData() []byte {
@@ -1135,7 +1236,7 @@ type WriteFileHeader struct {
 
 func (x *WriteFileHeader) Reset() {
 	*x = WriteFileHeader{}
-	mi := &file_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_agent_v1_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1147,7 +1248,7 @@ func (x *WriteFileHeader) String() string {
 func (*WriteFileHeader) ProtoMessage() {}
 
 func (x *WriteFileHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_agent_v1_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1160,7 +1261,7 @@ func (x *WriteFileHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteFileHeader.ProtoReflect.Descriptor instead.
 func (*WriteFileHeader) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{15}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *WriteFileHeader) GetPath() string {
@@ -1211,7 +1312,7 @@ type WriteFileMsg struct {
 
 func (x *WriteFileMsg) Reset() {
 	*x = WriteFileMsg{}
-	mi := &file_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_agent_v1_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1223,7 +1324,7 @@ func (x *WriteFileMsg) String() string {
 func (*WriteFileMsg) ProtoMessage() {}
 
 func (x *WriteFileMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_agent_v1_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1236,7 +1337,7 @@ func (x *WriteFileMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteFileMsg.ProtoReflect.Descriptor instead.
 func (*WriteFileMsg) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{16}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *WriteFileMsg) GetMsg() isWriteFileMsg_Msg {
@@ -1289,7 +1390,7 @@ type WriteFileResponse struct {
 
 func (x *WriteFileResponse) Reset() {
 	*x = WriteFileResponse{}
-	mi := &file_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_agent_v1_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1301,7 +1402,7 @@ func (x *WriteFileResponse) String() string {
 func (*WriteFileResponse) ProtoMessage() {}
 
 func (x *WriteFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_agent_v1_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1314,7 +1415,7 @@ func (x *WriteFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteFileResponse.ProtoReflect.Descriptor instead.
 func (*WriteFileResponse) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{17}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *WriteFileResponse) GetBytesWritten() int64 {
@@ -1335,7 +1436,7 @@ type MkdirRequest struct {
 
 func (x *MkdirRequest) Reset() {
 	*x = MkdirRequest{}
-	mi := &file_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_agent_v1_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1347,7 +1448,7 @@ func (x *MkdirRequest) String() string {
 func (*MkdirRequest) ProtoMessage() {}
 
 func (x *MkdirRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_agent_v1_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1360,7 +1461,7 @@ func (x *MkdirRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MkdirRequest.ProtoReflect.Descriptor instead.
 func (*MkdirRequest) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{18}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *MkdirRequest) GetPath() string {
@@ -1394,7 +1495,7 @@ type RemoveRequest struct {
 
 func (x *RemoveRequest) Reset() {
 	*x = RemoveRequest{}
-	mi := &file_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_agent_v1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1406,7 +1507,7 @@ func (x *RemoveRequest) String() string {
 func (*RemoveRequest) ProtoMessage() {}
 
 func (x *RemoveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_agent_v1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1419,7 +1520,7 @@ func (x *RemoveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveRequest.ProtoReflect.Descriptor instead.
 func (*RemoveRequest) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{19}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RemoveRequest) GetPath() string {
@@ -1447,7 +1548,7 @@ type RenameRequest struct {
 
 func (x *RenameRequest) Reset() {
 	*x = RenameRequest{}
-	mi := &file_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_agent_v1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1459,7 +1560,7 @@ func (x *RenameRequest) String() string {
 func (*RenameRequest) ProtoMessage() {}
 
 func (x *RenameRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_agent_v1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1472,7 +1573,7 @@ func (x *RenameRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenameRequest.ProtoReflect.Descriptor instead.
 func (*RenameRequest) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{20}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *RenameRequest) GetFrom() string {
@@ -1513,7 +1614,7 @@ type StatsResponse struct {
 
 func (x *StatsResponse) Reset() {
 	*x = StatsResponse{}
-	mi := &file_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_agent_v1_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1525,7 +1626,7 @@ func (x *StatsResponse) String() string {
 func (*StatsResponse) ProtoMessage() {}
 
 func (x *StatsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_agent_v1_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1538,7 +1639,7 @@ func (x *StatsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatsResponse.ProtoReflect.Descriptor instead.
 func (*StatsResponse) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{21}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *StatsResponse) GetLoad1() float64 {
@@ -1617,7 +1718,7 @@ type ListeningPort struct {
 
 func (x *ListeningPort) Reset() {
 	*x = ListeningPort{}
-	mi := &file_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_agent_v1_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1629,7 +1730,7 @@ func (x *ListeningPort) String() string {
 func (*ListeningPort) ProtoMessage() {}
 
 func (x *ListeningPort) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_agent_v1_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1642,7 +1743,7 @@ func (x *ListeningPort) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListeningPort.ProtoReflect.Descriptor instead.
 func (*ListeningPort) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{22}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListeningPort) GetPort() uint32 {
@@ -1689,7 +1790,7 @@ type ListPortsResponse struct {
 
 func (x *ListPortsResponse) Reset() {
 	*x = ListPortsResponse{}
-	mi := &file_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_agent_v1_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1701,7 +1802,7 @@ func (x *ListPortsResponse) String() string {
 func (*ListPortsResponse) ProtoMessage() {}
 
 func (x *ListPortsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_agent_v1_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1714,7 +1815,7 @@ func (x *ListPortsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPortsResponse.ProtoReflect.Descriptor instead.
 func (*ListPortsResponse) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{23}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ListPortsResponse) GetPorts() []*ListeningPort {
@@ -1734,7 +1835,7 @@ type ResizeFSResponse struct {
 
 func (x *ResizeFSResponse) Reset() {
 	*x = ResizeFSResponse{}
-	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_agent_v1_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1746,7 +1847,7 @@ func (x *ResizeFSResponse) String() string {
 func (*ResizeFSResponse) ProtoMessage() {}
 
 func (x *ResizeFSResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_agent_v1_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1759,7 +1860,7 @@ func (x *ResizeFSResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResizeFSResponse.ProtoReflect.Descriptor instead.
 func (*ResizeFSResponse) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{24}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ResizeFSResponse) GetResized() bool {
@@ -1785,7 +1886,7 @@ type ShutdownRequest struct {
 
 func (x *ShutdownRequest) Reset() {
 	*x = ShutdownRequest{}
-	mi := &file_agent_v1_agent_proto_msgTypes[25]
+	mi := &file_agent_v1_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1797,7 +1898,7 @@ func (x *ShutdownRequest) String() string {
 func (*ShutdownRequest) ProtoMessage() {}
 
 func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[25]
+	mi := &file_agent_v1_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1810,7 +1911,7 @@ func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownRequest.ProtoReflect.Descriptor instead.
 func (*ShutdownRequest) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{25}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ShutdownRequest) GetReboot() bool {
@@ -1847,7 +1948,7 @@ var file_agent_v1_agent_proto_rawDesc = string([]byte{
 	0x18, 0x0a, 0x20, 0x01, 0x28, 0x08, 0x52, 0x04, 0x70, 0x69, 0x64, 0x31, 0x12, 0x21, 0x0a, 0x0c,
 	0x69, 0x70, 0x5f, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x65, 0x73, 0x18, 0x0b, 0x20, 0x03,
 	0x28, 0x09, 0x52, 0x0b, 0x69, 0x70, 0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x65, 0x73, 0x22,
-	0x86, 0x02, 0x0a, 0x10, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x75, 0x72, 0x65, 0x52, 0x65, 0x71,
+	0x8a, 0x03, 0x0a, 0x10, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x75, 0x72, 0x65, 0x52, 0x65, 0x71,
 	0x75, 0x65, 0x73, 0x74, 0x12, 0x1a, 0x0a, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e, 0x61, 0x6d, 0x65,
 	0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e, 0x61, 0x6d, 0x65,
 	0x12, 0x3b, 0x0a, 0x03, 0x65, 0x6e, 0x76, 0x18, 0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x29, 0x2e,
@@ -1860,11 +1961,27 @@ var file_agent_v1_agent_proto_rawDesc = string([]byte{
 	0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x43, 0x77,
 	0x64, 0x12, 0x1d, 0x0a, 0x0a, 0x73, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x5f, 0x69, 0x64, 0x18,
 	0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x73, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x49, 0x64,
-	0x1a, 0x36, 0x0a, 0x08, 0x45, 0x6e, 0x76, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x12, 0x10, 0x0a, 0x03,
-	0x6b, 0x65, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x12, 0x14,
-	0x0a, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x76,
-	0x61, 0x6c, 0x75, 0x65, 0x3a, 0x02, 0x38, 0x01, 0x22, 0x13, 0x0a, 0x11, 0x43, 0x6f, 0x6e, 0x66,
-	0x69, 0x67, 0x75, 0x72, 0x65, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x22, 0xa2, 0x02,
+	0x12, 0x32, 0x0a, 0x06, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x73, 0x18, 0x06, 0x20, 0x03, 0x28, 0x0b,
+	0x32, 0x1a, 0x2e, 0x74, 0x75, 0x70, 0x61, 0x63, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76,
+	0x31, 0x2e, 0x53, 0x68, 0x61, 0x72, 0x65, 0x4d, 0x6f, 0x75, 0x6e, 0x74, 0x52, 0x06, 0x6d, 0x6f,
+	0x75, 0x6e, 0x74, 0x73, 0x12, 0x1f, 0x0a, 0x0b, 0x72, 0x6f, 0x73, 0x65, 0x74, 0x74, 0x61, 0x5f,
+	0x74, 0x61, 0x67, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x72, 0x6f, 0x73, 0x65, 0x74,
+	0x74, 0x61, 0x54, 0x61, 0x67, 0x12, 0x2d, 0x0a, 0x13, 0x68, 0x6f, 0x73, 0x74, 0x5f, 0x74, 0x69,
+	0x6d, 0x65, 0x5f, 0x75, 0x6e, 0x69, 0x78, 0x5f, 0x6e, 0x61, 0x6e, 0x6f, 0x18, 0x08, 0x20, 0x01,
+	0x28, 0x03, 0x52, 0x10, 0x68, 0x6f, 0x73, 0x74, 0x54, 0x69, 0x6d, 0x65, 0x55, 0x6e, 0x69, 0x78,
+	0x4e, 0x61, 0x6e, 0x6f, 0x1a, 0x36, 0x0a, 0x08, 0x45, 0x6e, 0x76, 0x45, 0x6e, 0x74, 0x72, 0x79,
+	0x12, 0x10, 0x0a, 0x03, 0x6b, 0x65, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6b,
+	0x65, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x3a, 0x02, 0x38, 0x01, 0x22, 0x53, 0x0a, 0x0a,
+	0x53, 0x68, 0x61, 0x72, 0x65, 0x4d, 0x6f, 0x75, 0x6e, 0x74, 0x12, 0x10, 0x0a, 0x03, 0x74, 0x61,
+	0x67, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x74, 0x61, 0x67, 0x12, 0x16, 0x0a, 0x06,
+	0x74, 0x61, 0x72, 0x67, 0x65, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x74, 0x61,
+	0x72, 0x67, 0x65, 0x74, 0x12, 0x1b, 0x0a, 0x09, 0x72, 0x65, 0x61, 0x64, 0x5f, 0x6f, 0x6e, 0x6c,
+	0x79, 0x18, 0x03, 0x20, 0x01, 0x28, 0x08, 0x52, 0x08, 0x72, 0x65, 0x61, 0x64, 0x4f, 0x6e, 0x6c,
+	0x79, 0x22, 0x3a, 0x0a, 0x11, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x75, 0x72, 0x65, 0x52, 0x65,
+	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x25, 0x0a, 0x0e, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x73,
+	0x5f, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x65, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0d,
+	0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x73, 0x41, 0x70, 0x70, 0x6c, 0x69, 0x65, 0x64, 0x22, 0xa2, 0x02,
 	0x0a, 0x09, 0x45, 0x78, 0x65, 0x63, 0x53, 0x74, 0x61, 0x72, 0x74, 0x12, 0x12, 0x0a, 0x04, 0x61,
 	0x72, 0x67, 0x76, 0x18, 0x01, 0x20, 0x03, 0x28, 0x09, 0x52, 0x04, 0x61, 0x72, 0x67, 0x76, 0x12,
 	0x34, 0x0a, 0x03, 0x65, 0x6e, 0x76, 0x18, 0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x22, 0x2e, 0x74,
@@ -2098,79 +2215,81 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 	return file_agent_v1_agent_proto_rawDescData
 }
 
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(*Empty)(nil),             // 0: tupac.agent.v1.Empty
 	(*InfoRequest)(nil),       // 1: tupac.agent.v1.InfoRequest
 	(*InfoResponse)(nil),      // 2: tupac.agent.v1.InfoResponse
 	(*ConfigureRequest)(nil),  // 3: tupac.agent.v1.ConfigureRequest
-	(*ConfigureResponse)(nil), // 4: tupac.agent.v1.ConfigureResponse
-	(*ExecStart)(nil),         // 5: tupac.agent.v1.ExecStart
-	(*Resize)(nil),            // 6: tupac.agent.v1.Resize
-	(*ExecClientMsg)(nil),     // 7: tupac.agent.v1.ExecClientMsg
-	(*ExitStatus)(nil),        // 8: tupac.agent.v1.ExitStatus
-	(*ExecServerMsg)(nil),     // 9: tupac.agent.v1.ExecServerMsg
-	(*PathRequest)(nil),       // 10: tupac.agent.v1.PathRequest
-	(*FileInfo)(nil),          // 11: tupac.agent.v1.FileInfo
-	(*ListDirResponse)(nil),   // 12: tupac.agent.v1.ListDirResponse
-	(*ReadFileRequest)(nil),   // 13: tupac.agent.v1.ReadFileRequest
-	(*Chunk)(nil),             // 14: tupac.agent.v1.Chunk
-	(*WriteFileHeader)(nil),   // 15: tupac.agent.v1.WriteFileHeader
-	(*WriteFileMsg)(nil),      // 16: tupac.agent.v1.WriteFileMsg
-	(*WriteFileResponse)(nil), // 17: tupac.agent.v1.WriteFileResponse
-	(*MkdirRequest)(nil),      // 18: tupac.agent.v1.MkdirRequest
-	(*RemoveRequest)(nil),     // 19: tupac.agent.v1.RemoveRequest
-	(*RenameRequest)(nil),     // 20: tupac.agent.v1.RenameRequest
-	(*StatsResponse)(nil),     // 21: tupac.agent.v1.StatsResponse
-	(*ListeningPort)(nil),     // 22: tupac.agent.v1.ListeningPort
-	(*ListPortsResponse)(nil), // 23: tupac.agent.v1.ListPortsResponse
-	(*ResizeFSResponse)(nil),  // 24: tupac.agent.v1.ResizeFSResponse
-	(*ShutdownRequest)(nil),   // 25: tupac.agent.v1.ShutdownRequest
-	nil,                       // 26: tupac.agent.v1.ConfigureRequest.EnvEntry
-	nil,                       // 27: tupac.agent.v1.ExecStart.EnvEntry
+	(*ShareMount)(nil),        // 4: tupac.agent.v1.ShareMount
+	(*ConfigureResponse)(nil), // 5: tupac.agent.v1.ConfigureResponse
+	(*ExecStart)(nil),         // 6: tupac.agent.v1.ExecStart
+	(*Resize)(nil),            // 7: tupac.agent.v1.Resize
+	(*ExecClientMsg)(nil),     // 8: tupac.agent.v1.ExecClientMsg
+	(*ExitStatus)(nil),        // 9: tupac.agent.v1.ExitStatus
+	(*ExecServerMsg)(nil),     // 10: tupac.agent.v1.ExecServerMsg
+	(*PathRequest)(nil),       // 11: tupac.agent.v1.PathRequest
+	(*FileInfo)(nil),          // 12: tupac.agent.v1.FileInfo
+	(*ListDirResponse)(nil),   // 13: tupac.agent.v1.ListDirResponse
+	(*ReadFileRequest)(nil),   // 14: tupac.agent.v1.ReadFileRequest
+	(*Chunk)(nil),             // 15: tupac.agent.v1.Chunk
+	(*WriteFileHeader)(nil),   // 16: tupac.agent.v1.WriteFileHeader
+	(*WriteFileMsg)(nil),      // 17: tupac.agent.v1.WriteFileMsg
+	(*WriteFileResponse)(nil), // 18: tupac.agent.v1.WriteFileResponse
+	(*MkdirRequest)(nil),      // 19: tupac.agent.v1.MkdirRequest
+	(*RemoveRequest)(nil),     // 20: tupac.agent.v1.RemoveRequest
+	(*RenameRequest)(nil),     // 21: tupac.agent.v1.RenameRequest
+	(*StatsResponse)(nil),     // 22: tupac.agent.v1.StatsResponse
+	(*ListeningPort)(nil),     // 23: tupac.agent.v1.ListeningPort
+	(*ListPortsResponse)(nil), // 24: tupac.agent.v1.ListPortsResponse
+	(*ResizeFSResponse)(nil),  // 25: tupac.agent.v1.ResizeFSResponse
+	(*ShutdownRequest)(nil),   // 26: tupac.agent.v1.ShutdownRequest
+	nil,                       // 27: tupac.agent.v1.ConfigureRequest.EnvEntry
+	nil,                       // 28: tupac.agent.v1.ExecStart.EnvEntry
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
-	26, // 0: tupac.agent.v1.ConfigureRequest.env:type_name -> tupac.agent.v1.ConfigureRequest.EnvEntry
-	27, // 1: tupac.agent.v1.ExecStart.env:type_name -> tupac.agent.v1.ExecStart.EnvEntry
-	5,  // 2: tupac.agent.v1.ExecClientMsg.start:type_name -> tupac.agent.v1.ExecStart
-	6,  // 3: tupac.agent.v1.ExecClientMsg.resize:type_name -> tupac.agent.v1.Resize
-	8,  // 4: tupac.agent.v1.ExecServerMsg.exit:type_name -> tupac.agent.v1.ExitStatus
-	11, // 5: tupac.agent.v1.ListDirResponse.entries:type_name -> tupac.agent.v1.FileInfo
-	15, // 6: tupac.agent.v1.WriteFileMsg.header:type_name -> tupac.agent.v1.WriteFileHeader
-	22, // 7: tupac.agent.v1.ListPortsResponse.ports:type_name -> tupac.agent.v1.ListeningPort
-	1,  // 8: tupac.agent.v1.Agent.Info:input_type -> tupac.agent.v1.InfoRequest
-	3,  // 9: tupac.agent.v1.Agent.Configure:input_type -> tupac.agent.v1.ConfigureRequest
-	7,  // 10: tupac.agent.v1.Agent.Exec:input_type -> tupac.agent.v1.ExecClientMsg
-	10, // 11: tupac.agent.v1.Agent.Stat:input_type -> tupac.agent.v1.PathRequest
-	10, // 12: tupac.agent.v1.Agent.ListDir:input_type -> tupac.agent.v1.PathRequest
-	13, // 13: tupac.agent.v1.Agent.ReadFile:input_type -> tupac.agent.v1.ReadFileRequest
-	16, // 14: tupac.agent.v1.Agent.WriteFile:input_type -> tupac.agent.v1.WriteFileMsg
-	18, // 15: tupac.agent.v1.Agent.Mkdir:input_type -> tupac.agent.v1.MkdirRequest
-	19, // 16: tupac.agent.v1.Agent.Remove:input_type -> tupac.agent.v1.RemoveRequest
-	20, // 17: tupac.agent.v1.Agent.Rename:input_type -> tupac.agent.v1.RenameRequest
-	0,  // 18: tupac.agent.v1.Agent.Stats:input_type -> tupac.agent.v1.Empty
-	0,  // 19: tupac.agent.v1.Agent.ListPorts:input_type -> tupac.agent.v1.Empty
-	0,  // 20: tupac.agent.v1.Agent.ResizeFS:input_type -> tupac.agent.v1.Empty
-	25, // 21: tupac.agent.v1.Agent.Shutdown:input_type -> tupac.agent.v1.ShutdownRequest
-	2,  // 22: tupac.agent.v1.Agent.Info:output_type -> tupac.agent.v1.InfoResponse
-	4,  // 23: tupac.agent.v1.Agent.Configure:output_type -> tupac.agent.v1.ConfigureResponse
-	9,  // 24: tupac.agent.v1.Agent.Exec:output_type -> tupac.agent.v1.ExecServerMsg
-	11, // 25: tupac.agent.v1.Agent.Stat:output_type -> tupac.agent.v1.FileInfo
-	12, // 26: tupac.agent.v1.Agent.ListDir:output_type -> tupac.agent.v1.ListDirResponse
-	14, // 27: tupac.agent.v1.Agent.ReadFile:output_type -> tupac.agent.v1.Chunk
-	17, // 28: tupac.agent.v1.Agent.WriteFile:output_type -> tupac.agent.v1.WriteFileResponse
-	0,  // 29: tupac.agent.v1.Agent.Mkdir:output_type -> tupac.agent.v1.Empty
-	0,  // 30: tupac.agent.v1.Agent.Remove:output_type -> tupac.agent.v1.Empty
-	0,  // 31: tupac.agent.v1.Agent.Rename:output_type -> tupac.agent.v1.Empty
-	21, // 32: tupac.agent.v1.Agent.Stats:output_type -> tupac.agent.v1.StatsResponse
-	23, // 33: tupac.agent.v1.Agent.ListPorts:output_type -> tupac.agent.v1.ListPortsResponse
-	24, // 34: tupac.agent.v1.Agent.ResizeFS:output_type -> tupac.agent.v1.ResizeFSResponse
-	0,  // 35: tupac.agent.v1.Agent.Shutdown:output_type -> tupac.agent.v1.Empty
-	22, // [22:36] is the sub-list for method output_type
-	8,  // [8:22] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	27, // 0: tupac.agent.v1.ConfigureRequest.env:type_name -> tupac.agent.v1.ConfigureRequest.EnvEntry
+	4,  // 1: tupac.agent.v1.ConfigureRequest.mounts:type_name -> tupac.agent.v1.ShareMount
+	28, // 2: tupac.agent.v1.ExecStart.env:type_name -> tupac.agent.v1.ExecStart.EnvEntry
+	6,  // 3: tupac.agent.v1.ExecClientMsg.start:type_name -> tupac.agent.v1.ExecStart
+	7,  // 4: tupac.agent.v1.ExecClientMsg.resize:type_name -> tupac.agent.v1.Resize
+	9,  // 5: tupac.agent.v1.ExecServerMsg.exit:type_name -> tupac.agent.v1.ExitStatus
+	12, // 6: tupac.agent.v1.ListDirResponse.entries:type_name -> tupac.agent.v1.FileInfo
+	16, // 7: tupac.agent.v1.WriteFileMsg.header:type_name -> tupac.agent.v1.WriteFileHeader
+	23, // 8: tupac.agent.v1.ListPortsResponse.ports:type_name -> tupac.agent.v1.ListeningPort
+	1,  // 9: tupac.agent.v1.Agent.Info:input_type -> tupac.agent.v1.InfoRequest
+	3,  // 10: tupac.agent.v1.Agent.Configure:input_type -> tupac.agent.v1.ConfigureRequest
+	8,  // 11: tupac.agent.v1.Agent.Exec:input_type -> tupac.agent.v1.ExecClientMsg
+	11, // 12: tupac.agent.v1.Agent.Stat:input_type -> tupac.agent.v1.PathRequest
+	11, // 13: tupac.agent.v1.Agent.ListDir:input_type -> tupac.agent.v1.PathRequest
+	14, // 14: tupac.agent.v1.Agent.ReadFile:input_type -> tupac.agent.v1.ReadFileRequest
+	17, // 15: tupac.agent.v1.Agent.WriteFile:input_type -> tupac.agent.v1.WriteFileMsg
+	19, // 16: tupac.agent.v1.Agent.Mkdir:input_type -> tupac.agent.v1.MkdirRequest
+	20, // 17: tupac.agent.v1.Agent.Remove:input_type -> tupac.agent.v1.RemoveRequest
+	21, // 18: tupac.agent.v1.Agent.Rename:input_type -> tupac.agent.v1.RenameRequest
+	0,  // 19: tupac.agent.v1.Agent.Stats:input_type -> tupac.agent.v1.Empty
+	0,  // 20: tupac.agent.v1.Agent.ListPorts:input_type -> tupac.agent.v1.Empty
+	0,  // 21: tupac.agent.v1.Agent.ResizeFS:input_type -> tupac.agent.v1.Empty
+	26, // 22: tupac.agent.v1.Agent.Shutdown:input_type -> tupac.agent.v1.ShutdownRequest
+	2,  // 23: tupac.agent.v1.Agent.Info:output_type -> tupac.agent.v1.InfoResponse
+	5,  // 24: tupac.agent.v1.Agent.Configure:output_type -> tupac.agent.v1.ConfigureResponse
+	10, // 25: tupac.agent.v1.Agent.Exec:output_type -> tupac.agent.v1.ExecServerMsg
+	12, // 26: tupac.agent.v1.Agent.Stat:output_type -> tupac.agent.v1.FileInfo
+	13, // 27: tupac.agent.v1.Agent.ListDir:output_type -> tupac.agent.v1.ListDirResponse
+	15, // 28: tupac.agent.v1.Agent.ReadFile:output_type -> tupac.agent.v1.Chunk
+	18, // 29: tupac.agent.v1.Agent.WriteFile:output_type -> tupac.agent.v1.WriteFileResponse
+	0,  // 30: tupac.agent.v1.Agent.Mkdir:output_type -> tupac.agent.v1.Empty
+	0,  // 31: tupac.agent.v1.Agent.Remove:output_type -> tupac.agent.v1.Empty
+	0,  // 32: tupac.agent.v1.Agent.Rename:output_type -> tupac.agent.v1.Empty
+	22, // 33: tupac.agent.v1.Agent.Stats:output_type -> tupac.agent.v1.StatsResponse
+	24, // 34: tupac.agent.v1.Agent.ListPorts:output_type -> tupac.agent.v1.ListPortsResponse
+	25, // 35: tupac.agent.v1.Agent.ResizeFS:output_type -> tupac.agent.v1.ResizeFSResponse
+	0,  // 36: tupac.agent.v1.Agent.Shutdown:output_type -> tupac.agent.v1.Empty
+	23, // [23:37] is the sub-list for method output_type
+	9,  // [9:23] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -2178,20 +2297,20 @@ func file_agent_v1_agent_proto_init() {
 	if File_agent_v1_agent_proto != nil {
 		return
 	}
-	file_agent_v1_agent_proto_msgTypes[7].OneofWrappers = []any{
+	file_agent_v1_agent_proto_msgTypes[8].OneofWrappers = []any{
 		(*ExecClientMsg_Start)(nil),
 		(*ExecClientMsg_Stdin)(nil),
 		(*ExecClientMsg_StdinEof)(nil),
 		(*ExecClientMsg_Resize)(nil),
 		(*ExecClientMsg_Signal)(nil),
 	}
-	file_agent_v1_agent_proto_msgTypes[9].OneofWrappers = []any{
+	file_agent_v1_agent_proto_msgTypes[10].OneofWrappers = []any{
 		(*ExecServerMsg_StartedPid)(nil),
 		(*ExecServerMsg_Stdout)(nil),
 		(*ExecServerMsg_Stderr)(nil),
 		(*ExecServerMsg_Exit)(nil),
 	}
-	file_agent_v1_agent_proto_msgTypes[16].OneofWrappers = []any{
+	file_agent_v1_agent_proto_msgTypes[17].OneofWrappers = []any{
 		(*WriteFileMsg_Header)(nil),
 		(*WriteFileMsg_Data)(nil),
 	}
@@ -2201,7 +2320,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   28,
+			NumMessages:   29,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

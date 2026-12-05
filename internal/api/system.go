@@ -60,6 +60,9 @@ func (s *Server) localCapacity(ctx context.Context) (types.Capacity, error) {
 	for _, d := range c.Drivers {
 		out.Drivers = append(out.Drivers, types.Driver{Name: d.Name, OS: string(d.OS), Available: d.Available, Reason: d.Reason})
 	}
+	for _, p := range c.Pools {
+		out.WarmPools = append(out.WarmPools, types.WarmPool{Image: p.Image, CPU: p.CPU, MemoryMiB: p.MemoryMiB, Size: p.Size, Ready: p.Ready})
+	}
 	return out, nil
 }
 

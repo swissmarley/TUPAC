@@ -152,3 +152,9 @@ func powerOff(reboot, supervised bool) error {
 	// never power off a machine we do not own.
 	return errors.New("agent: refusing to power off: not running under the TUPAC init supervisor")
 }
+
+// setClock sets the system clock.
+func setClock(t time.Time) error {
+	tv := unix.NsecToTimeval(t.UnixNano())
+	return unix.Settimeofday(&tv)
+}

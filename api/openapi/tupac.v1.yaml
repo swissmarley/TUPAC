@@ -136,6 +136,12 @@ paths:
       responses:
         "200": { description: "Completed (with ?wait=true)", content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
         "202": { description: "Started", content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
+  /v1/images/prune:
+    post:
+      tags: [images]
+      summary: Remove every image no sandbox, snapshot or warm pool uses and that can be pulled again (sealed images stay)
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/PruneImagesResponse" } } } }
   /v1/images/{id}:
     get:
       tags: [images]
@@ -146,7 +152,7 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
     delete:
       tags: [images]
-      summary: Remove an image (409 while used by a sandbox)
+      summary: Remove an image reference (409 while a sandbox, a snapshot or a warm pool uses it)
       parameters: [{ $ref: "#/components/parameters/ID" }]
       responses:
         "204": { description: "Removed" }
@@ -181,6 +187,7 @@ paths:
       responses:
         "201": { description: "Admitted", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
         "202": { description: "Queued", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "409": { description: "resource/name-taken: another sandbox has this name", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
         "422": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/Capacity" }
         "507": { $ref: "#/components/responses/Problem" }
@@ -703,7 +710,7 @@ components:
       properties:
         ttl: { $ref: "#/components/schemas/Duration" }
         autoSleepAfter: { $ref: "#/components/schemas/Duration" }
-        restartPolicy: { type: string, enum: [never, on-failure, always] }
+        restartPolicy: { type: string, enum: [never, on-failure, always], default: never, description: "on-failure restarts a sandbox whose VM fails or vanishes; always also when the guest shuts down on its own. Never after a stop, sleep or kill-switch action" }
         wakeOnRequest: { type: boolean, default: true, description: "Preview traffic starts a sleeping or stopped sandbox" }
     Scheduling:
       type: object
@@ -754,6 +761,14 @@ components:
         updatedAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }
         lastActivityAt: { type: string, format: date-time }
+        startedAt: { type: string, format: date-time, description: "When the sandbox last reached running" }
+        restarts:
+          type: object
+          description: "Automatic restarts under lifecycle.restartPolicy (present once the policy has acted)"
+          properties:
+            count: { type: integer }
+            nextAt: { type: string, format: date-time, description: "When the next automatic restart is due" }
+            lastError: { type: string, description: "Why the last automatic restart failed" }
     SandboxList:
       type: object
       properties:
@@ -854,8 +869,22 @@ components:
         arch: { type: string }
         sizeBytes: { type: integer }
         pulledAt: { type: string, format: date-time }
+        lastUsed: { type: string, format: date-time, description: "When a sandbox was last created from it" }
         source: { type: string }
     PullImageRequest: { type: object, required: [ref], properties: { ref: { type: string } } }
+    PruneImagesResponse:
+      type: object
+      properties:
+        removed:
+          type: array
+          items:
+            type: object
+            properties:
+              digest: { type: string }
+              refs: { type: array, items: { type: string } }
+              os: { type: string }
+              bytes: { type: integer }
+        freedBytes: { type: integer }
     SealImageRequest:
       type: object
       required: [as]
@@ -922,6 +951,17 @@ components:
         usedMemoryBytes: { type: integer }
         frozen: { type: boolean }
         drivers: { type: array, items: { type: object, properties: { name: { type: string }, os: { type: string }, available: { type: boolean }, reason: { type: string } } } }
+        warmPools:
+          type: array
+          description: Warm-pool classes (compute.linux.warm_pool) and how many members are ready
+          items:
+            type: object
+            properties:
+              image: { type: string }
+              cpu: { type: integer }
+              memoryMiB: { type: integer }
+              size: { type: integer }
+              ready: { type: integer }
     Info:
       type: object
       properties:

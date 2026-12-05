@@ -519,8 +519,8 @@ td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
 <section class="band" id="recovery">
   <div class="wrap">
     <div class="head">
-      <h2>Recovery is the normal path: every two minutes, tupacd reconciles its records with reality</h2>
-      <p>Each VM lives in its own tupac-vmm process, detached from tupacd, and writes an exit file when it ends. At startup and every two minutes, tupacd compares SQLite with the processes and folders that actually exist and settles each difference the same way, whatever caused it. Pick what happened.</p>
+      <h2>Recovery is the normal path: tupacd keeps reconciling its records with reality</h2>
+      <p>Each VM lives in its own tupac-vmm process, detached from tupacd, and writes an exit file when it ends. Every 5 seconds tupacd looks for VMs that ended; at startup and every two minutes it compares SQLite with all the processes and folders that actually exist. Each difference is settled the same way, whatever caused it. Pick what happened.</p>
     </div>
     <div class="recgrid">
       <div>
@@ -1016,11 +1016,11 @@ const NEXT = {
   queued: ['provisioning', 'destroyed', 'destroying'],
   provisioning: ['starting', 'error', 'destroying'],
   starting: ['running', 'error', 'stopping', 'destroying'],
-  running: ['stopping', 'snapshotting', 'sleeping', 'error', 'destroying'],
+  running: ['stopping', 'stopped', 'snapshotting', 'sleeping', 'error', 'destroying'],
   stopping: ['stopped', 'error', 'destroying'],
   stopped: ['starting', 'restoring', 'destroying', 'queued'],
   sleeping: ['starting', 'restoring', 'destroying', 'stopped', 'queued'],
-  snapshotting: ['running', 'error', 'destroying'],
+  snapshotting: ['running', 'stopped', 'error', 'destroying'],
   restoring: ['starting', 'stopped', 'sleeping', 'error', 'destroying'],
   error: ['starting', 'destroying', 'stopped'],
   destroying: ['destroyed', 'error'],
@@ -1038,7 +1038,8 @@ const LC_ACT = {
     { l: 'Stop', cmd: 'tupac sandbox stop dev', seq: ['stopping', 'stopped'] },
     { l: 'Sleep', cmd: 'tupac sandbox sleep dev', seq: ['sleeping'], note: 'memory saved, tupac-vmm exited with 15' },
     { l: 'Snapshot', cmd: 'tupac snapshot create dev', seq: ['snapshotting', 'running'], note: 'VM paused while its disk was cloned' },
-    { l: 'Crash the VM', cmd: '', seq: ['error'], reason: 'vmm_exited: …', note: 'tupac-vmm ended without being asked to' },
+    { l: 'Crash the VM', cmd: '', seq: ['error'], reason: 'vmm_exited: …', note: 'tupac-vmm ended without being asked to; with --restart on-failure or always, it starts again within seconds' },
+    { l: 'Guest powers off', cmd: '', seq: ['stopped'], reason: 'vmm_exited: guest-stopped', note: 'poweroff inside the guest; with --restart always, it starts again' },
     { l: 'Remove', cmd: 'tupac sandbox rm dev', seq: ['destroying', 'destroyed'] },
   ],
   stopped: [
@@ -1631,9 +1632,10 @@ const REC_ROWS = [
   { id: 'dead', c: 'VM expected, but its process is gone', o: 'read the exit file', sub: [
     { id: 'saved', c: 'exit 15, and the sandbox was not starting', o: 'sleeping, reason "saved"' },
     { id: 'clean', c: 'exit 0 while stopping', o: 'stopped' },
+    { id: 'guest', c: 'exit 0 while running: the guest shut down', o: 'stopped, reason "vmm_exited: guest-stopped"' },
     { id: 'exited', c: 'any other exit', o: 'error, reason "vmm_exited: …" from the exit file' },
     { id: 'lost', c: 'no exit file: host reboot or kill -9', o: 'error, reason "vmm_lost"' },
-  ], then: 'In every case: release the macOS slot and detach the netstack.' },
+  ], then: 'In every case: release the macOS slot and detach the netstack. Then the restart policy decides: on-failure restarts after error, always also after a guest shutdown, with a backoff from 0 s to 5 minutes.' },
   { id: 'interrupted', c: 'Provisioning for more than 30 minutes', o: 'error, reason "interrupted"; slot released' },
   { id: 'destroying', c: 'Destroying, with no VM left', o: 'left for the teardown pass below' },
 ];
@@ -1645,8 +1647,9 @@ const REC_AFTER = [
 ];
 const REC_SCEN = [
   { l: 'tupacd restarted while VMs ran', hit: ['adopt'], o: 'Every running VM is adopted: tupacd re-creates its netstack and tupac-vmm resumes relaying frames. Clients only saw a short API outage, and guests saw nothing.' },
-  { l: 'The Mac rebooted', hit: ['dead', 'lost'], o: 'No VM survived and none wrote an exit file, so those sandboxes become error with reason vmm_lost. Their disks are intact: start them again.' },
-  { l: 'A VM process crashed', hit: ['dead', 'exited'], o: 'tupac-vmm wrote why it ended: the sandbox becomes error with reason "vmm_exited: …", and its slot and memory return to the budget.' },
+  { l: 'The Mac rebooted', hit: ['dead', 'lost'], o: 'No VM survived. Those killed before writing an exit file become error with reason vmm_lost; those whose guests shut down with the Mac become stopped. Their disks are intact, and sandboxes whose restart policy asks for it start again right away.' },
+  { l: 'A VM process crashed', hit: ['dead', 'exited'], o: 'tupac-vmm wrote why it ended: within 5 seconds the sandbox becomes error with reason "vmm_exited: …", its slot and memory return to the budget, and a restart policy of on-failure or always starts it again.' },
+  { l: 'The guest powered itself off', hit: ['dead', 'guest'], o: 'Exit code 0, but nobody asked it to stop: the sandbox is recorded as stopped, reason "vmm_exited: guest-stopped". Only restartPolicy always starts it again.' },
   { l: 'A sleep finished while tupacd was down', hit: ['dead', 'saved'], o: 'Exit code 15 means the memory was saved: the sandbox is recorded as sleeping, reason "saved", and wakes like any other.' },
   { l: 'A stop finished while tupacd was down', hit: ['dead', 'clean'], o: 'Exit code 0 while stopping: recorded as stopped.' },
   { l: 'A create was cut off mid-provisioning', hit: ['interrupted'], o: 'After 30 minutes in provisioning, the sandbox is marked error with reason "interrupted", and its slot is released.' },

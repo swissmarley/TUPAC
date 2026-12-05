@@ -23,7 +23,7 @@ public issues.
 make build        # tupac, tupacd and the agents (plus tupac-vmm, signed, on macOS)
 make test         # unit and integration tests
 make test-race    # with the race detector, as CI runs them
-make lint         # gofmt, go vet for linux and darwin
+make lint         # gofmt, go vet for linux and darwin (and the QEMU boot test)
 ```
 
 Most of the system can be developed and tested on Linux. The integration tests replace
@@ -78,14 +78,31 @@ it needs `TUPAC_KERNEL` pointing at a kernel `Image` and `qemu-system-aarch64`.
 
 Every push and pull request runs:
 
-- **ci-go** (Linux): `gofmt`, `go vet` for linux and darwin, OpenAPI validation, `buf lint`,
-  `go test -race ./...` as root, and a cross-build of the CLI, daemon and agents;
+- **ci-go** (Linux): `gofmt`, `go vet` for linux and darwin (and the QEMU boot test), OpenAPI
+  validation, `buf lint`, `go test -race ./...` as root, and a cross-build of the CLI, daemon
+  and agents;
 - **ci-macos**: Go tests on macOS, the Swift build and tests, `tupac-vmm probe` and an
   informational `tupac doctor`;
 - **guest-artifacts** (when the kernel or agent changes): builds the kernel and boots the full
   guest stack in QEMU.
 
 A pull request is merged when CI is green and the change is reviewed.
+
+## Releasing
+
+Releases are cut from `main` by the **release** workflow: *Actions → release → Run workflow*
+with a version such as `v1.2.3` (`v1.2.3-rc.1` makes a pre-release), or by pushing a tag
+`v1.2.3`. The workflow:
+
+1. builds the Linux guest kernel on an arm64 runner and boots the full guest stack in QEMU;
+2. on macOS, stamps the version into `tupac-vmm`, builds and signs everything
+   (`make build bar VERSION=v1.2.3`) and packages it with `scripts/package-release.sh`;
+3. publishes a GitHub release with `tupac-darwin-arm64.tar.gz` (binaries, agents, kernel,
+   TupacBar.app and `scripts/install-release.sh` as `install.sh`), the kernel alone, the Linux
+   source it was built from (GPL-2.0) and `SHA256SUMS`, with generated release notes.
+
+Running it again for an existing release replaces its assets. To package by hand on a Mac:
+`make build bar VERSION=v1.2.3 && make package VERSION=v1.2.3 KERNEL=dist/guest`.
 
 ## License
 

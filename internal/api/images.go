@@ -153,9 +153,28 @@ func (s *Server) pullImage(w http.ResponseWriter, r *http.Request, p *auth.Princ
 		if err != nil {
 			return nil, err
 		}
+		// The cache grew: apply images.max_cache_size (the new image itself stays).
+		if _, err := s.Engine.EnforceImageCache(); err != nil {
+			s.Log.Warn("image cache policy", "err", err)
+		}
 		return toImage(img), nil
 	})
 	return s.waitOperation(w, r, o)
+}
+
+// pruneImages removes every image that nothing uses and that can be pulled again.
+func (s *Server) pruneImages(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {
+	s.Bus.Publish("audit.image.prune", "", p.ID(), nil)
+	removed, err := s.Engine.PruneImages()
+	if err != nil {
+		return err
+	}
+	out := types.PruneImagesResponse{Removed: []types.PrunedImage{}}
+	for _, i := range removed {
+		out.Removed = append(out.Removed, types.PrunedImage{Digest: i.Digest, Refs: i.Refs, OS: i.OS, Bytes: i.Bytes})
+		out.FreedBytes += i.Bytes
+	}
+	return writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {
@@ -163,14 +182,8 @@ func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request, p *auth.Pri
 	if err != nil {
 		return err
 	}
-	list, err := s.Engine.List(false)
-	if err != nil {
-		return err
-	}
-	for _, sb := range list {
-		if sb.Spec.Image == img.Ref {
-			return &sandbox.Problem{Type: "image/in-use", Title: "Image in use", Status: 409, Detail: "used by sandbox " + sb.ID}
-		}
+	if who := s.Engine.ImageUser(img.Ref); who != "" {
+		return &sandbox.Problem{Type: "image/in-use", Title: "Image in use", Status: 409, Detail: "used by " + who}
 	}
 	if err := s.Engine.Images.Remove(img.Ref, s.Engine.Storage); err != nil {
 		if errors.Is(err, image.ErrNotFound) {

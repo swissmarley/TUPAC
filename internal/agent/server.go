@@ -29,10 +29,12 @@ type Server struct {
 
 	Log        *slog.Logger
 	Supervised bool // running under the TUPAC PID 1 supervisor
-	// PowerOff and SetHostname override platform behaviour (used by test doubles that run
-	// the agent on a real host, where neither must ever touch the machine).
+	// These override platform behaviour. Test doubles that run the agent on a real host set
+	// them all, so that nothing touches the machine: power, hostname, mounts and clock.
 	PowerOff    func(reboot bool) error
 	SetHostname func(name string) error
+	ApplyMounts func(mounts []*agentv1.ShareMount, rosettaTag string) error
+	SetClock    func(t time.Time) error
 	bootTime    time.Time
 
 	mu          sync.RWMutex
@@ -95,6 +97,18 @@ func (s *Server) Configure(_ context.Context, req *agentv1.ConfigureRequest) (*a
 			s.Log.Warn("set hostname failed", "err", err)
 		}
 	}
+	if req.HostTimeUnixNano > 0 {
+		s.syncClock(time.Unix(0, req.HostTimeUnixNano))
+	}
+	if len(req.Mounts) > 0 || req.RosettaTag != "" {
+		apply := s.ApplyMounts
+		if apply == nil {
+			apply = applyMounts
+		}
+		if err := apply(req.Mounts, req.RosettaTag); err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, v := range req.Env {
@@ -109,7 +123,25 @@ func (s *Server) Configure(_ context.Context, req *agentv1.ConfigureRequest) (*a
 	if req.SandboxId != "" {
 		s.sandboxID = req.SandboxId
 	}
-	return &agentv1.ConfigureResponse{}, nil
+	return &agentv1.ConfigureResponse{MountsApplied: true}, nil
+}
+
+// syncClock sets the guest clock to the host's when they differ by more than a second, as
+// they do after a wake from a saved state.
+func (s *Server) syncClock(host time.Time) {
+	skew := time.Since(host)
+	if skew > -time.Second && skew < time.Second {
+		return
+	}
+	set := s.SetClock
+	if set == nil {
+		set = setClock
+	}
+	if err := set(host); err != nil {
+		s.Log.Warn("set clock failed", "err", err, "skew", skew)
+		return
+	}
+	s.Log.Info("guest clock set from the host", "skew", skew.Round(time.Millisecond))
 }
 
 // Stats implements agentv1.AgentServer.

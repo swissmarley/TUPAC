@@ -39,12 +39,16 @@ Linux sandboxes boot a TUPAC kernel (`guest/kernel/tupac.config`, Linux 6.12 LTS
 initramfs holding the agent. Install them once, and again when you upgrade TUPAC:
 
 ```sh
-tupac guest install --kernel path/to/Image     # agent: tupac-agent-linux-arm64 next to tupac
+tupac guest install                            # the kernel a release ships in /usr/local/share/tupac/guest
+tupac guest install --kernel path/to/Image     # any other kernel, for example in a source build
 ```
 
-Get `Image` from the `guest-artifacts` CI workflow (artifact `tupac-guest-kernel-<version>`) or
-build it as described in [guest/kernel/README.md](../guest/kernel/README.md). Guest assets live
-in `<storage>/tupac/images/guest`.
+The agent is `tupac-agent-linux-arm64`, next to `tupac` or in `../libexec/tupac` (`--agent`
+picks another). Without a release, take `Image` from a release's
+`tupac-guest-kernel-<linux version>-arm64.tar.gz`, from the `guest-artifacts` CI workflow
+(artifact `tupac-guest-kernel-<version>`), or build it as described in
+[guest/kernel/README.md](../guest/kernel/README.md). Guest assets live in
+`<storage>/tupac/images/guest`.
 
 ### Private registries
 
@@ -124,10 +128,24 @@ Images live in `<storage>/tupac/images`:
 - `toolchains/` holds toolchain disks.
 
 `tupac image rm` removes an image reference, and the image's files once no other reference
-points to them. Keep an image as long as sandboxes made from it exist: starting a stopped or
-sleeping sandbox needs its image. Disk clones share blocks with their image, so removing an
-image frees only the blocks that no sandbox or snapshot still uses.
+points to them. It refuses (`409 image/in-use`) while a sandbox, a snapshot or a warm pool
+uses the reference: starting a stopped or sleeping sandbox, or forking a snapshot, needs its
+image. Disk clones share blocks with their image, so removing an image frees only the blocks
+that no sandbox or snapshot still uses.
 
-TUPAC does not delete images on its own (`images.keep_blobs` and `images.max_cache_size` in the
-configuration are reserved for a future cache policy). Watch `tupac status` and
+TUPAC also keeps the image cache in bounds on its own:
+
+- **Size limit.** While the cache is larger than `images.max_cache_size` (80 GiB), images that
+  no sandbox, snapshot or warm pool uses are removed, least recently used first. "Used" means
+  pulled, or a sandbox created from it; images used in the last hour stay. The policy runs
+  when tupacd starts, after each pull and every hour.
+- **Archives.** A Linux image keeps its root file system as a compressed archive, from which
+  TUPAC builds a disk of each size that sandboxes ask for. With `images.keep_blobs = false`
+  (the default on volumes under 500 GB) the archive is dropped once the first disk is built,
+  which saves about a third of the image's space. A sandbox that later asks for another disk
+  size fetches the archive again from the registry, by digest.
+- **Prune.** `tupac image prune` removes every unused image at once.
+
+Images made on this Mac, such as sealed macOS images, cannot be pulled again: the policy and
+`prune` never remove them, only `tupac image rm` does. Watch `tupac status` and
 `tupac doctor` (`storage.free`).

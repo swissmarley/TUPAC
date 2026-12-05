@@ -103,6 +103,13 @@ type Vsock struct {
 	BridgeSocket string `json:"bridgeSocket"`
 }
 
+// RosettaShareTag is the virtio-fs tag of the Rosetta share tupac-vmm adds when
+// LinuxBoot.Rosetta is set.
+const RosettaShareTag = "rosetta"
+
+// ShareTag is the virtio-fs tag of the i-th mount of a sandbox spec.
+func ShareTag(i int) string { return fmt.Sprintf("tupac%d", i) }
+
 // Share is a virtio-fs directory share.
 type Share struct {
 	Tag      string `json:"tag"`

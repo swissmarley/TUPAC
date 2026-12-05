@@ -24,7 +24,7 @@
 | `tupac down` | stop tupacd; running sandboxes keep running |
 | `tupac status` | capacity, macOS slots and sandboxes |
 | `tupac service install [--user U]` / `uninstall` / `print` | the LaunchDaemon for 24/7 operation (root) |
-| `tupac guest install --kernel IMAGE [--agent BIN]` | install the Linux guest kernel and build the initramfs |
+| `tupac guest install [--kernel IMAGE] [--agent BIN]` | install the Linux guest kernel (default: the one a release ships) and build the initramfs |
 | `tupac version` | version information |
 | `tupac completion bash\|zsh\|fish` | shell completion script |
 
@@ -60,6 +60,7 @@
 | `tupac snapshot ls [SANDBOX]` / `rm SNAP…` | list and delete snapshots |
 | `tupac snapshot restore SANDBOX SNAP [--start]` | roll a sandbox back |
 | `tupac image pull REF` / `ls` / `rm REF` | manage images |
+| `tupac image prune` | remove the images no sandbox, snapshot or warm pool uses (sealed images stay) |
 | `tupac image seal REF --as NEW [--ssh-user U] [--ssh-password P]` | prepare a macOS image |
 
 ## Access, events, cluster

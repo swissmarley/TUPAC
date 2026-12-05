@@ -71,6 +71,8 @@ func newHarness(t *testing.T) *harness {
 	cfg.Server.RuntimeDir = rt
 	cfg.VMM.Path = fakeVMM
 	cfg.Compute.Linux.DefaultDisk = config.GiB
+	keep := true
+	cfg.Images.KeepBlobs = &keep // tests that drop archives say so
 	h := &harness{t: t, cfg: cfg}
 	h.e = h.open()
 	t.Cleanup(func() {

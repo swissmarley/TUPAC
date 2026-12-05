@@ -27,9 +27,9 @@ jobs:
       - name: Build dependencies
         run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential bc flex bison libssl-dev libelf-dev qemu-system-arm e2fsprogs
       - name: Fetch Linux ${{ env.LINUX_VERSION }}
-        run: curl -fsSL https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${LINUX_VERSION}.tar.xz | tar xJ
+        run: curl -fsSL "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${LINUX_VERSION}.tar.xz" | tar xJ
       - name: Build kernel
-        run: guest/kernel/build.sh linux-${LINUX_VERSION} dist/guest
+        run: guest/kernel/build.sh "linux-${LINUX_VERSION}" dist/guest
       - name: Boot the full guest stack in QEMU (agent as PID 1, ext4 rootfs, DHCP, exec, files, poweroff)
         run: TUPAC_KERNEL=$PWD/dist/guest/Image go test -tags qemu -v -count=1 ./test/qemuboot/
       - uses: actions/upload-artifact@v4

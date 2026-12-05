@@ -7,9 +7,14 @@ namespaces, seccomp, PSCI power-off), nothing else.
 
 ## Getting a kernel
 
-**From CI (recommended):** the `guest-artifacts` workflow builds the kernel on an arm64 runner,
-boots the whole guest stack in QEMU and uploads `tupac-guest-kernel-<version>` (download it from
-the workflow run's artifacts).
+**From a release (recommended):** every [release](https://github.com/swissmarley/tupac/releases)
+ships the kernel, built and booted in QEMU by the `release` workflow: inside the main archive
+(installed to `share/tupac/guest/Image`), alone as `tupac-guest-kernel-<linux version>-arm64.tar.gz`,
+and with the Linux source it was built from (`linux-<version>.tar.xz`).
+
+**From CI:** the `guest-artifacts` workflow builds the kernel on an arm64 runner, boots the
+whole guest stack in QEMU and uploads `tupac-guest-kernel-<version>` (download it from the
+workflow run's artifacts).
 
 **On a Linux machine (native arm64 or cross-compiling on x86_64):**
 
@@ -25,8 +30,11 @@ Docker/OrbStack Linux VM) with the same two commands.
 ## Installing
 
 ```sh
-tupac guest install --kernel dist/guest/Image      # builds the initramfs around tupac-agent
+tupac guest install                                # a release: its shipped kernel
+tupac guest install --kernel dist/guest/Image      # a kernel you built or downloaded
 ```
+
+Both build the initramfs around `tupac-agent`.
 
 The initramfs contains only `tupac-agent` as `/init`. At boot it mounts `/dev/vda` (the
 image's ext4 root filesystem), grows it online to the disk size, copies itself to a tmpfs at

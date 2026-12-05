@@ -91,3 +91,9 @@ func powerOff(reboot, _ bool) error {
 	}
 	return exec.Command("/sbin/shutdown", flag, "now").Run()
 }
+
+// setClock sets the system clock.
+func setClock(t time.Time) error {
+	tv := unix.NsecToTimeval(t.UnixNano())
+	return unix.Settimeofday(&tv)
+}

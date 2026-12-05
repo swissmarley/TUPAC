@@ -53,9 +53,24 @@ type Image struct {
 	Arch      string     `json:"arch"`
 	SizeBytes int64      `json:"sizeBytes"` // uncompressed content size
 	PulledAt  time.Time  `json:"pulledAt"`
+	LastUsed  time.Time  `json:"lastUsed,omitempty"` // last sandbox created from it
 	Dir       string     `json:"dir"`
 	Config    Config     `json:"config"`
 	MacOS     *MacOSMeta `json:"macos,omitempty"`
+}
+
+// Refetchable reports whether the image can be pulled again from a registry. Images made
+// on this Mac (sealed macOS images) cannot: the cache policy never removes them.
+func (i Image) Refetchable() bool {
+	return i.OS == Linux || (i.MacOS != nil && i.MacOS.Source == "tart-oci")
+}
+
+// LastActive is when the image was last pulled or used.
+func (i Image) LastActive() time.Time {
+	if i.LastUsed.After(i.PulledAt) {
+		return i.LastUsed
+	}
+	return i.PulledAt
 }
 
 // ShortDigest returns the first 12 hex characters of the digest.
@@ -79,6 +94,12 @@ type index struct {
 type Store struct {
 	Layout storage.Layout
 	Log    *slog.Logger
+	// DropArchives removes a Linux image's root file system archive once a disk has been
+	// built from it (images.keep_blobs = false). A disk of another size then fetches the
+	// archive again, by digest.
+	DropArchives bool
+	// Refetch configures those fetches (tests).
+	Refetch PullOptions
 
 	mu     sync.Mutex
 	builds sync.Map // path -> *sync.Mutex (serializes rootfs builds)
@@ -186,6 +207,80 @@ func (s *Store) Get(refOrDigest string) (Image, error) {
 		return Image{}, fmt.Errorf("image: digest prefix %q is ambiguous", refOrDigest)
 	}
 	return Image{}, fmt.Errorf("%w: %s", ErrNotFound, refOrDigest)
+}
+
+// Touch records that a sandbox was made from the image with this digest.
+func (s *Store) Touch(digest string, t time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx, err := s.load()
+	if err != nil {
+		return err
+	}
+	img, ok := idx.Images[digest]
+	if !ok || !t.After(img.LastUsed) {
+		return nil
+	}
+	img.LastUsed = t.UTC()
+	idx.Images[digest] = img
+	return s.save(idx)
+}
+
+// Entry is one stored image with every reference to it.
+type Entry struct {
+	Image
+	Refs []string // sorted; empty when the image was pulled again under its tag with new content
+}
+
+// Entries lists the stored images, one per digest.
+func (s *Store) Entries() ([]Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string][]string{}
+	for ref, d := range idx.Refs {
+		refs[d] = append(refs[d], ref)
+	}
+	var out []Entry
+	for d, img := range idx.Images {
+		e := Entry{Image: img, Refs: refs[d]}
+		sort.Strings(e.Refs)
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Digest < out[j].Digest })
+	return out, nil
+}
+
+// RemoveDigest deletes an image and every reference to it.
+func (s *Store) RemoveDigest(digest string, sm *storage.Manager) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx, err := s.load()
+	if err != nil {
+		return err
+	}
+	img, ok := idx.Images[digest]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrNotFound, digest)
+	}
+	for ref, d := range idx.Refs {
+		if d == digest {
+			delete(idx.Refs, ref)
+		}
+	}
+	delete(idx.Images, digest)
+	if err := s.save(idx); err != nil {
+		return err
+	}
+	if img.Dir != "" && sm != nil {
+		if _, err := sm.MoveToTrash(img.Dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Remove deletes a ref; the image content is removed when no ref points to it.

@@ -192,6 +192,18 @@ type Sandbox struct {
 	UpdatedAt      time.Time         `json:"updatedAt"`
 	ExpiresAt      *time.Time        `json:"expiresAt,omitempty"`
 	LastActivityAt *time.Time        `json:"lastActivityAt,omitempty"`
+	StartedAt      *time.Time        `json:"startedAt,omitempty"`
+	// Restarts is set once the restart policy has acted on the sandbox.
+	Restarts *RestartStatus `json:"restarts,omitempty"`
+}
+
+// RestartStatus reports automatic restarts (lifecycle.restartPolicy).
+type RestartStatus struct {
+	Count int `json:"count"`
+	// NextAt is when the next automatic restart is due.
+	NextAt *time.Time `json:"nextAt,omitempty"`
+	// LastError is why the last automatic restart failed, if it did.
+	LastError string `json:"lastError,omitempty"`
 }
 
 // SandboxList is a page of sandboxes.
@@ -354,13 +366,14 @@ type Snapshot struct {
 
 // Image is a local base image.
 type Image struct {
-	Ref       string    `json:"ref"`
-	Digest    string    `json:"digest"`
-	OS        string    `json:"os"`
-	Arch      string    `json:"arch"`
-	SizeBytes int64     `json:"sizeBytes"`
-	PulledAt  time.Time `json:"pulledAt"`
-	Source    string    `json:"source,omitempty"`
+	Ref       string     `json:"ref"`
+	Digest    string     `json:"digest"`
+	OS        string     `json:"os"`
+	Arch      string     `json:"arch"`
+	SizeBytes int64      `json:"sizeBytes"`
+	PulledAt  time.Time  `json:"pulledAt"`
+	LastUsed  *time.Time `json:"lastUsed,omitempty"` // last sandbox created from it
+	Source    string     `json:"source,omitempty"`
 }
 
 // PullImageRequest is the body of POST /v1/images.
@@ -437,16 +450,41 @@ type Slots struct {
 
 // Capacity is the response of GET /v1/capacity.
 type Capacity struct {
-	MacOSSlots     Slots    `json:"macosSlots"`
-	CPUs           int      `json:"cpus"`
-	MemoryBytes    uint64   `json:"memoryBytes"`
-	MemoryBudget   uint64   `json:"memoryBudget"`
-	MemoryPressure string   `json:"memoryPressure"`
-	DiskAvail      uint64   `json:"diskAvailBytes"`
-	UsedVCPUs      int      `json:"usedVCPUs"`
-	UsedMemory     uint64   `json:"usedMemoryBytes"`
-	Drivers        []Driver `json:"drivers"`
-	Frozen         bool     `json:"frozen,omitempty"`
+	MacOSSlots     Slots      `json:"macosSlots"`
+	CPUs           int        `json:"cpus"`
+	MemoryBytes    uint64     `json:"memoryBytes"`
+	MemoryBudget   uint64     `json:"memoryBudget"`
+	MemoryPressure string     `json:"memoryPressure"`
+	DiskAvail      uint64     `json:"diskAvailBytes"`
+	UsedVCPUs      int        `json:"usedVCPUs"`
+	UsedMemory     uint64     `json:"usedMemoryBytes"`
+	Drivers        []Driver   `json:"drivers"`
+	Frozen         bool       `json:"frozen,omitempty"`
+	WarmPools      []WarmPool `json:"warmPools,omitempty"`
+}
+
+// PrunedImage is an image removed by the image cache policy or by POST /v1/images/prune.
+type PrunedImage struct {
+	Digest string   `json:"digest"`
+	Refs   []string `json:"refs,omitempty"`
+	OS     string   `json:"os"`
+	Bytes  uint64   `json:"bytes"`
+}
+
+// PruneImagesResponse is the response of POST /v1/images/prune.
+type PruneImagesResponse struct {
+	Removed    []PrunedImage `json:"removed"`
+	FreedBytes uint64        `json:"freedBytes"`
+}
+
+// WarmPool reports one warm-pool class (compute.linux.warm_pool): sandboxes booted ahead of
+// time and kept asleep, which a matching create takes over.
+type WarmPool struct {
+	Image     string `json:"image"`
+	CPU       int    `json:"cpu"`
+	MemoryMiB uint64 `json:"memoryMiB"`
+	Size      int    `json:"size"`
+	Ready     int    `json:"ready"`
 }
 
 // Driver describes a compute driver.

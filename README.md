@@ -85,25 +85,27 @@ Read the [architecture overview](docs/architecture.md), explore the interactive
 
 - A Mac with Apple Silicon (M1 or later), macOS 15 Sequoia or later, 16 GB of memory or more.
 - An APFS volume for images and sandboxes, ideally on an external SSD.
-- To build: Xcode Command Line Tools (Swift 5.10+) and Go 1.27+.
+- To build from source only: Xcode Command Line Tools (Swift 5.10+) and Go 1.27+.
 
 ## Quick start
 
+Install the [latest release](https://github.com/swissmarley/tupac/releases/latest):
+
 ```sh
-git clone https://github.com/swissmarley/tupac.git && cd tupac
-make build && sudo make install
+curl -fLO https://github.com/swissmarley/tupac/releases/latest/download/tupac-darwin-arm64.tar.gz
+tar xzf tupac-darwin-arm64.tar.gz && (cd tupac-darwin-arm64 && sudo ./install.sh)
 
 tupac init --storage-root /Volumes/TupacData
 tupac doctor --fix
 tupac up
 
-tupac guest install --kernel path/to/Image        # Linux guest kernel, see the guide
+tupac guest install                               # the Linux guest kernel shipped with the release
 tupac sandbox create --image ubuntu:24.04 --name dev
 tupac sandbox ssh dev
 ```
 
-The [getting started guide](docs/getting-started.md) walks through every step, including the
-Linux kernel and your first macOS sandbox. To run TUPAC 24/7 as a system service, see
+The [getting started guide](docs/getting-started.md) walks through every step, including
+building from source and your first macOS sandbox. To run TUPAC 24/7 as a system service, see
 [operations](docs/operations.md#running-247-as-a-system-service).
 
 ## Documentation
@@ -127,10 +129,8 @@ Linux kernel and your first macOS sandbox. To run TUPAC 24/7 as a system service
 - At most two macOS VMs run at the same time on each Mac (Apple's license and
   Virtualization.framework limit). Add Macs to run more.
 - Linux sandboxes need `linux/arm64` images; x86_64 programs run through Rosetta.
-- Shared directories (`--volume`) and Rosetta must be mounted inside the guest by hand.
-- `lifecycle.restartPolicy`, warm pools and the image cache policy are accepted in the
-  configuration but not acted upon yet.
-- Prebuilt binaries are not published yet: build from source.
+- Releases are signed ad hoc, not with an Apple Developer ID, and are not notarized. macOS
+  quarantines them when they are downloaded with a browser; `install.sh` lifts the quarantine.
 
 ## Development
 
