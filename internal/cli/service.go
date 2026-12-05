@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/swissmarley/tupac/internal/platform"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/swissmarley/tupac/internal/config"
 	"github.com/swissmarley/tupac/internal/initsetup"
+	"github.com/swissmarley/tupac/internal/platform"
 	"github.com/swissmarley/tupac/internal/storage"
 )
 
@@ -38,16 +39,86 @@ func tupacdPath() string {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
+const daemonName = "tupacd"
+
+// daemonPIDs finds the running tupacd: the PID file in the runtime directory, then the lock
+// on the storage volume and, when neither names a live tupacd (the volume was detached or
+// erased, or an older tupacd wrote no PID file), any tupacd process this user may signal.
+func daemonPIDs(cfg config.Config) []int {
+	var out []int
+	add := func(pid int) {
+		if pid > 0 && pid != os.Getpid() && !slices.Contains(out, pid) && isDaemon(pid) {
+			out = append(out, pid)
+		}
+	}
+	add(readPID(cfg.DaemonPIDFile()))
+	add(readPID(filepath.Join(storage.NewLayout(cfg.Storage.Root).State(), "tupacd.lock")))
+	if len(out) == 0 {
+		if procs, err := platform.ListProcesses(); err == nil {
+			for _, p := range procs {
+				if p.Comm == daemonName {
+					add(p.PID)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func daemonPID(cfg config.Config) int {
-	b, err := os.ReadFile(filepath.Join(storage.NewLayout(cfg.Storage.Root).State(), "tupacd.lock"))
+	if pids := daemonPIDs(cfg); len(pids) > 0 {
+		return pids[0]
+	}
+	return 0
+}
+
+func readPID(path string) int {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	if pid <= 0 || syscall.Kill(pid, 0) != nil {
-		return 0
-	}
 	return pid
+}
+
+// isDaemon reports whether pid is a tupacd this process may signal (not a reused PID).
+func isDaemon(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return false
+	}
+	p, err := platform.ProcessInfo(pid)
+	return err == nil && p.Comm == daemonName
+}
+
+// stopDaemon sends tupacd SIGTERM and waits for it to exit; with kill, it sends SIGKILL after
+// the grace period.
+func stopDaemon(pid int, grace time.Duration, kill bool) error {
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		return err
+	}
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		if !isDaemon(pid) {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !kill {
+		return fmt.Errorf("tupacd (pid %d) did not exit within %s", pid, grace)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	for i := 0; i < 25; i++ {
+		if !isDaemon(pid) {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return fmt.Errorf("tupacd (pid %d) did not exit after SIGKILL", pid)
 }
 
 func (a *App) upCmd() *cobra.Command {
@@ -68,9 +139,16 @@ func (a *App) upCmd() *cobra.Command {
 				fmt.Fprintln(a.Out, "started launchd service", launchdLabel)
 				return nil
 			}
+			rootErr := storage.CheckRoot(cfg.Storage.Root)
 			if pid := daemonPID(cfg); pid > 0 {
+				if rootErr != nil {
+					return fmt.Errorf("tupacd is running (pid %d), but %w; stop it with `tupac down`", pid, rootErr)
+				}
 				fmt.Fprintf(a.Out, "tupacd already running (pid %d)\n", pid)
 				return nil
+			}
+			if rootErr != nil {
+				return rootErr
 			}
 			args := []string{}
 			if cfg.Source != "" {
@@ -135,22 +213,18 @@ func (a *App) downCmd() *cobra.Command {
 				fmt.Fprintln(a.Out, "stopping launchd service (it restarts automatically unless disabled: sudo tupac service uninstall)")
 				return nil
 			}
-			pid := daemonPID(cfg)
-			if pid == 0 {
+			pids := daemonPIDs(cfg)
+			if len(pids) == 0 {
 				fmt.Fprintln(a.Out, "tupacd is not running")
 				return nil
 			}
-			if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
-				return err
-			}
-			for i := 0; i < 150; i++ {
-				if syscall.Kill(pid, 0) != nil {
-					fmt.Fprintf(a.Out, "tupacd stopped (pid %d)\n", pid)
-					return nil
+			for _, pid := range pids {
+				if err := stopDaemon(pid, 30*time.Second, false); err != nil {
+					return err
 				}
-				time.Sleep(200 * time.Millisecond)
+				fmt.Fprintf(a.Out, "tupacd stopped (pid %d)\n", pid)
 			}
-			return fmt.Errorf("tupacd (pid %d) did not exit within 30s", pid)
+			return nil
 		},
 	}
 }

@@ -442,6 +442,10 @@ func (c *Config) KeepBlobs(volumeSize uint64) bool {
 }
 
 // Encode renders the configuration as TOML.
+// DaemonPIDFile is where tupacd records its process ID. It lives in the runtime directory
+// so that `tupac down` finds the daemon even when the storage volume is gone.
+func (c Config) DaemonPIDFile() string { return filepath.Join(c.Server.RuntimeDir, "tupacd.pid") }
+
 func (c Config) Encode() ([]byte, error) {
 	var sb strings.Builder
 	if err := toml.NewEncoder(&sb).Encode(c); err != nil {
