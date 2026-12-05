@@ -406,6 +406,13 @@ func (c *Client) SealImage(ctx context.Context, ref string, req types.SealImageR
 	return c.WaitOperation(ctx, out, nil)
 }
 
+// PruneImages removes every image that no sandbox, snapshot or warm pool uses and that can
+// be pulled again.
+func (c *Client) PruneImages(ctx context.Context) (types.PruneImagesResponse, error) {
+	var out types.PruneImagesResponse
+	return out, c.do(ctx, "POST", "/v1/images/prune", nil, &out)
+}
+
 // DeleteImage removes an image.
 func (c *Client) DeleteImage(ctx context.Context, ref string) error {
 	return c.do(ctx, "DELETE", "/v1/images/"+esc(ref), nil, nil)

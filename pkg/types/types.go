@@ -366,13 +366,14 @@ type Snapshot struct {
 
 // Image is a local base image.
 type Image struct {
-	Ref       string    `json:"ref"`
-	Digest    string    `json:"digest"`
-	OS        string    `json:"os"`
-	Arch      string    `json:"arch"`
-	SizeBytes int64     `json:"sizeBytes"`
-	PulledAt  time.Time `json:"pulledAt"`
-	Source    string    `json:"source,omitempty"`
+	Ref       string     `json:"ref"`
+	Digest    string     `json:"digest"`
+	OS        string     `json:"os"`
+	Arch      string     `json:"arch"`
+	SizeBytes int64      `json:"sizeBytes"`
+	PulledAt  time.Time  `json:"pulledAt"`
+	LastUsed  *time.Time `json:"lastUsed,omitempty"` // last sandbox created from it
+	Source    string     `json:"source,omitempty"`
 }
 
 // PullImageRequest is the body of POST /v1/images.
@@ -460,6 +461,20 @@ type Capacity struct {
 	Drivers        []Driver   `json:"drivers"`
 	Frozen         bool       `json:"frozen,omitempty"`
 	WarmPools      []WarmPool `json:"warmPools,omitempty"`
+}
+
+// PrunedImage is an image removed by the image cache policy or by POST /v1/images/prune.
+type PrunedImage struct {
+	Digest string   `json:"digest"`
+	Refs   []string `json:"refs,omitempty"`
+	OS     string   `json:"os"`
+	Bytes  uint64   `json:"bytes"`
+}
+
+// PruneImagesResponse is the response of POST /v1/images/prune.
+type PruneImagesResponse struct {
+	Removed    []PrunedImage `json:"removed"`
+	FreedBytes uint64        `json:"freedBytes"`
 }
 
 // WarmPool reports one warm-pool class (compute.linux.warm_pool): sandboxes booted ahead of

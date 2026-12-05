@@ -22,6 +22,7 @@ func (s *Server) registerRoutes() {
 	// Images
 	s.handle("GET", "/v1/images", auth.ScopeImageRead, s.listImages)
 	s.handle("POST", "/v1/images", auth.ScopeImageWrite, s.idempotent(s.pullImage))
+	s.handle("POST", "/v1/images/prune", auth.ScopeImageWrite, s.pruneImages)
 	s.handle("GET", "/v1/images/{id}", auth.ScopeImageRead, s.getImage)
 	s.handle("DELETE", "/v1/images/{id}", auth.ScopeImageWrite, s.deleteImage)
 	s.handle("POST", "/v1/images/{id}/seal", auth.ScopeImageWrite, s.sealImage)

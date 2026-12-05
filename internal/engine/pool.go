@@ -237,16 +237,3 @@ func (e *Engine) Pools() []PoolStatus {
 	}
 	return out
 }
-
-// PoolKeeps reports whether a configured warm-pool class uses img.
-func (e *Engine) PoolKeeps(img image.Image) bool {
-	for _, c := range e.poolClasses() {
-		if image.NormalizeRef(c.Spec.Image) == image.NormalizeRef(img.Ref) {
-			return true
-		}
-		if got, err := e.Images.Get(c.Spec.Image); err == nil && got.Digest == img.Digest {
-			return true
-		}
-	}
-	return false
-}

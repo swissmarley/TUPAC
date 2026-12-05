@@ -103,7 +103,7 @@ func (d *Driver) statePath(sb *sandbox.Sandbox) string {
 }
 
 // Prepare implements driver.Driver.
-func (d *Driver) Prepare(_ context.Context, sb *sandbox.Sandbox, img image.Image) error {
+func (d *Driver) Prepare(ctx context.Context, sb *sandbox.Sandbox, img image.Image) error {
 	dir := d.sbDir(sb)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
@@ -114,7 +114,7 @@ func (d *Driver) Prepare(_ context.Context, sb *sandbox.Sandbox, img image.Image
 	}
 	switch d.GuestOS {
 	case sandbox.Linux:
-		base, err := d.Images.RootFSPath(img, int64(sb.Spec.Resources.DiskBytes()))
+		base, err := d.Images.RootFSPath(ctx, img, int64(sb.Spec.Resources.DiskBytes()))
 		if err != nil {
 			return err
 		}

@@ -56,6 +56,7 @@ type Engine struct {
 	// records why, which recovery would otherwise report as vmm_lost).
 	booting sync.Map
 	pools   poolState
+	imageGC sync.Mutex // one image cache run at a time
 	bgCtx   context.Context
 	bgStop  context.CancelFunc
 	bgWG    sync.WaitGroup
@@ -131,6 +132,9 @@ func OpenWithStore(cfg config.Config, log *slog.Logger, st state.Store) (*Engine
 		return nil, err
 	}
 	imgs := image.NewStore(sm.Layout, log)
+	if fs, err := platform.StatFS(cfg.Storage.Root); err == nil {
+		imgs.DropArchives = !cfg.KeepBlobs(fs.Total)
+	}
 	e := &Engine{
 		Cfg: cfg, Log: log, Store: st, Storage: sm, Images: imgs,
 		Admission: scheduler.NewAdmission(cfg),
@@ -400,6 +404,7 @@ func (e *Engine) admitNew(ctx context.Context, spec sandbox.Spec, pool string) (
 	if err != nil {
 		return nil, img, false, sandbox.ErrNotFound("image", spec.Image)
 	}
+	_ = e.Images.Touch(img.Digest, e.Now()) // the image cache policy keeps recently used images
 	e.ApplyDefaults(&spec, img)
 	spec.Image = img.Ref
 	if err := spec.Validate(); err != nil {

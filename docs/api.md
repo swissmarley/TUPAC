@@ -63,7 +63,7 @@ tupac key revoke key_…
 | `files:read`, `files:write` | read, or write, files in sandboxes |
 | `snapshot:write` | create, restore and delete snapshots |
 | `preview:write` | create and delete previews |
-| `image:read`, `image:write` | list images; pull, seal and delete them |
+| `image:read`, `image:write` | list images; pull, seal, delete and prune them |
 | `node:read`, `node:admin` | see capacity and cluster nodes; join tokens, drain, uncordon, remove |
 | `key:admin` | create, list and revoke API keys |
 | `admin` | everything, including the kill switch, metrics and public previews |
@@ -175,6 +175,7 @@ type prefix with `?type=`.
 | `net.flow` | a denied outbound flow, or any flow with `logConnections` |
 | `exec.started`, `exec.exited` | commands |
 | `image.pull`, `image.pull.succeeded`, `image.seal` | images |
+| `image.removed` | the image cache policy or a prune removed an unused image |
 | `node.joined`, `.up`, `.down`, `.removed` | cluster nodes |
 | `killswitch.engaged`, `killswitch.released` | the kill switch |
 | `audit.*` | key and administrative actions |
@@ -198,7 +199,7 @@ Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem documents
 | `scheduling/no-capable-node` | 422 | no node can run this kind of sandbox |
 | `state/invalid-transition` | 409 | the sandbox is not in a state that allows this |
 | `resource/name-taken` | 409 | another sandbox already has this name |
-| `image/in-use` | 409 | a sandbox or a warm pool uses the image |
+| `image/in-use` | 409 | a sandbox, a snapshot or a warm pool uses the image |
 | `validation/invalid-spec` | 422 | the request is invalid; `detail` says why |
 | `idempotency/key-reuse` | 422 | an `Idempotency-Key` reused with a different request |
 | `resource/not-found` | 404 | no such sandbox, snapshot, image, … (or not visible to this key) |

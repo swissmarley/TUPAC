@@ -136,6 +136,12 @@ paths:
       responses:
         "200": { description: "Completed (with ?wait=true)", content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
         "202": { description: "Started", content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
+  /v1/images/prune:
+    post:
+      tags: [images]
+      summary: Remove every image no sandbox, snapshot or warm pool uses and that can be pulled again (sealed images stay)
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/PruneImagesResponse" } } } }
   /v1/images/{id}:
     get:
       tags: [images]
@@ -146,7 +152,7 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
     delete:
       tags: [images]
-      summary: Remove an image (409 while used by a sandbox or kept warm by a warm pool)
+      summary: Remove an image reference (409 while a sandbox, a snapshot or a warm pool uses it)
       parameters: [{ $ref: "#/components/parameters/ID" }]
       responses:
         "204": { description: "Removed" }
@@ -863,8 +869,22 @@ components:
         arch: { type: string }
         sizeBytes: { type: integer }
         pulledAt: { type: string, format: date-time }
+        lastUsed: { type: string, format: date-time, description: "When a sandbox was last created from it" }
         source: { type: string }
     PullImageRequest: { type: object, required: [ref], properties: { ref: { type: string } } }
+    PruneImagesResponse:
+      type: object
+      properties:
+        removed:
+          type: array
+          items:
+            type: object
+            properties:
+              digest: { type: string }
+              refs: { type: array, items: { type: string } }
+              os: { type: string }
+              bytes: { type: integer }
+        freedBytes: { type: integer }
     SealImageRequest:
       type: object
       required: [as]

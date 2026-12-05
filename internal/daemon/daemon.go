@@ -366,7 +366,14 @@ func (d *Daemon) startLoops(ctx context.Context, wg *sync.WaitGroup) {
 			d.Log.Error("periodic recover", "err", err)
 		}
 	})
+	enforceImageCache := func() {
+		if _, err := e.EnforceImageCache(); err != nil {
+			d.Log.Error("image cache policy", "err", err)
+		}
+	}
+	e.Go(func(context.Context) { enforceImageCache() })
 	every(ctx, wg, time.Hour, func(ctx context.Context) {
+		enforceImageCache()
 		_, _ = e.Storage.EmptyTrash(d.Cfg.Storage.TrashGrace.D())
 		_, _ = d.Store.PruneTombstones(7*24*time.Hour, time.Now())
 		_, _ = d.Store.PruneEvents(time.Now().Add(-30 * 24 * time.Hour))

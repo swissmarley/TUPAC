@@ -80,8 +80,13 @@ hostname = "tupac"
 
 | Key | Default | Meaning |
 |---|---|---|
-| `keep_blobs` | auto | reserved for a future image cache policy; not used yet |
-| `max_cache_size` | `"80GiB"` | reserved for a future image cache policy; not used yet |
+| `keep_blobs` | auto | keep a Linux image's root file system archive after its first disk is built. Auto: keep it on volumes of 500 GB or more. Without it, a disk of another size fetches the archive again, by digest |
+| `max_cache_size` | `"80GiB"` | images that no sandbox, snapshot or warm pool uses are removed, least recently used first, while the image cache is larger than this. `"0"`: no limit |
+
+The cache policy runs when tupacd starts, after each pull and every hour. It removes only
+images that can be pulled again and that were not pulled or used in the last hour; sealed
+macOS images, made on this Mac, always stay. `tupac image prune` removes every unused image
+at once. See [images](images.md#storage-and-cleanup).
 
 ## `[compute.macos]`
 

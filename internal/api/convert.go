@@ -100,7 +100,7 @@ func toSnapshot(sn *sandbox.Snapshot) types.Snapshot {
 }
 
 func toImage(i image.Image) types.Image {
-	out := types.Image{Ref: i.Ref, Digest: i.Digest, OS: i.OS, Arch: i.Arch, SizeBytes: i.SizeBytes, PulledAt: i.PulledAt.UTC()}
+	out := types.Image{Ref: i.Ref, Digest: i.Digest, OS: i.OS, Arch: i.Arch, SizeBytes: i.SizeBytes, PulledAt: i.PulledAt.UTC(), LastUsed: tptr(i.LastUsed)}
 	if i.MacOS != nil {
 		out.Source = i.MacOS.Source
 	}

@@ -217,15 +217,11 @@ func TestWarmPoolYieldsWhenFrozen(t *testing.T) {
 
 func TestPoolKeepsImage(t *testing.T) {
 	h := newHarness(t)
-	img, err := h.e.Images.Get(h.linux)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h.e.PoolKeeps(img) {
+	if h.e.PoolKeeps(h.linux) || h.e.ImageUser(h.linux) != "" {
 		t.Fatal("no pool configured")
 	}
 	withPool(h, 1)
-	if !h.e.PoolKeeps(img) {
+	if !h.e.PoolKeeps(h.linux) || !strings.Contains(h.e.ImageUser(h.linux), "warm_pool") {
 		t.Fatal("a configured class keeps its image")
 	}
 }

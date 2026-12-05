@@ -112,8 +112,8 @@ Consequences:
 - Memory overcommit stays at 1.0 by default; the balloon device is enabled so idle guests can
   be squeezed. On `warning` memory pressure, auto-sleep kicks in for the idlest sandbox
   (sleeping macOS VMs release both their slot and their RAM); on `critical`, admissions stop.
-- Linux warm pool default: **1 VM × 1 vCPU × 1 GiB** (the agent base image). Larger pools are
-  opt-in.
+- Linux warm pools are opt-in (`compute.linux.warm_pool`, none by default). Sleeping members
+  hold no RAM, only disk.
 
 **Disk budget** — after macOS itself, roughly 150–180 GB are realistically usable internally.
 Order-of-magnitude sizes on disk: macOS base image ~25–30 GB, an Xcode install ~40–60 GB,
@@ -281,7 +281,7 @@ sequenceDiagram
   S->>W: Assign(spec, generation=1)
   W->>W: image ensure, clonefile rootfs, resize, netstack endpoint + policy
   alt warm pool hit
-    W->>V: Adopt pooled VM, attach disk + identity, resume
+    W->>V: take over a sleeping pool member, resume from its saved state
   else cold
     W->>V: spawn tupac-vmm run --spec vmm.json
   end
@@ -460,10 +460,12 @@ CI and API tests run against.
   (`EXT4_IOC_RESIZE_FS`, reading the true block count from the superblock). The agent lives in the
   initramfs and is copied to a tmpfs at `/.tupac`, so no tools disk is needed and images stay
   unmodified.
-- **Warm pool:** per `(image digest, cpu, memory)` class, N pre-booted VMs held `paused` with an
-  unbound disk slot; assignment attaches identity + network policy (policy lives in our netstack,
-  so it is mutable at assignment time). Pool sizes are config-driven (default 0; 2 for the
-  default agent image on the assumed 48 GB host).
+- **Warm pool:** per `(image digest, cpu, memory)` class, N sandboxes booted once and put to
+  sleep (memory saved to disk), so they hold no CPU or RAM. A create of the same class (same
+  disk size, no volumes or Rosetta, whose devices a saved VM lacks) takes one over under its
+  own spec and wakes it; `Configure` applies the identity, and the network policy lives in our
+  netstack, so it is set at take-over. tupacd refills the pools in the background and replaces
+  members of an older image digest. Pool sizes are config-driven (default: none).
 - **Optional:** Rosetta for Linux (`VZLinuxRosettaDirectoryShare`) for amd64 binaries;
   virtio-fs workspace mounts.
 
@@ -676,7 +678,6 @@ Available from CLI (`tupac panic`), menu bar (confirm dialog) and dashboard. Re-
 ├── sandboxes/<id>/        disk.img (clone), aux.img, machine-id.bin, state.vzsave, logs/
 ├── snapshots/<id>/        disk.img (clone), state.vzsave, meta.json
 ├── volumes/<name>/        directory (virtio-fs) or volume.ext4
-├── pools/<class>/         warm-pool disks
 └── trash/                 pending deletion
 /var/tupac/run/<id>/       spec.json, record.json, exit.json, vmm.log, ctl.sock, agent.sock (short paths)
 ```
@@ -748,7 +749,7 @@ max_slots = 2             # clamped to 2
 default_cpu = 4
 default_memory = "4GiB"
 [compute.linux]
-warm_pool = [{ image = "ghcr.io/swissmarley/tupac-agent-base:24.04", cpu = 1, memory = "1GiB", size = 1 }]
+warm_pool = [{ image = "ubuntu:24.04", cpu = 1, memory = "1GiB", size = 1 }]
 
 [resources]
 memory_reserve = "3.5GiB"   # effective: max(this, 20% of RAM)

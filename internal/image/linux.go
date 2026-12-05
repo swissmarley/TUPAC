@@ -80,7 +80,7 @@ func (s *Store) pullLinux(ctx context.Context, r name.Reference, desc *remote.De
 		return Image{}, err
 	}
 	dir := filepath.Join(s.Layout.LinuxImages(), digest.Hex)
-	final := filepath.Join(dir, "rootfs.tar.gz")
+	final := filepath.Join(dir, archiveName)
 	out := Image{
 		Ref: r.Name(), Digest: digest.String(), OS: Linux, Arch: cf.Architecture, Dir: dir, PulledAt: time.Now().UTC(),
 		Config: Config{Env: cf.Config.Env, Entrypoint: cf.Config.Entrypoint, Cmd: cf.Config.Cmd, WorkingDir: cf.Config.WorkingDir, User: cf.Config.User},
@@ -90,8 +90,11 @@ func (s *Store) pullLinux(ctx context.Context, r name.Reference, desc *remote.De
 		out.SizeBytes = readSizeHint(dir, fi.Size())
 		return out, s.put(r.Name(), out)
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return Image{}, err
+	if hasDisk(dir) {
+		// Cached, with its archive dropped (images.keep_blobs = false).
+		s.Log.Info("image already cached", "ref", r.Name(), "digest", digest.String())
+		out.SizeBytes = readSizeHint(dir, 0)
+		return out, s.put(r.Name(), out)
 	}
 	var total int64
 	if layers, err := img.Layers(); err == nil {
@@ -102,18 +105,34 @@ func (s *Store) pullLinux(ctx context.Context, r name.Reference, desc *remote.De
 		}
 	}
 	s.Log.Info("pulling linux image", "ref", r.Name(), "digest", digest.String(), "compressedBytes", total)
+	n, err := writeArchive(img, dir, opt.Progress)
+	if err != nil {
+		return Image{}, fmt.Errorf("image: extract %s: %w", r, err)
+	}
+	out.SizeBytes = n
+	return out, s.put(r.Name(), out)
+}
 
+// archiveName is a Linux image's flattened root file system, gzip-compressed: the source of
+// its ext4 disks.
+const archiveName = "rootfs.tar.gz"
+
+// writeArchive flattens img into dir/rootfs.tar.gz and returns its uncompressed size.
+func writeArchive(img v1.Image, dir string, progress Progress) (int64, error) {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return 0, err
+	}
 	// mutate.Extract flattens all layers and applies whiteouts. The stream is recompressed
-	// with gzip so other disk sizes can be built later without re-pulling.
+	// with gzip so other disk sizes can be built later without pulling again.
 	rc := mutate.Extract(img)
 	defer rc.Close()
 	tmp, err := os.CreateTemp(dir, ".rootfs-*.tar.gz")
 	if err != nil {
-		return Image{}, err
+		return 0, err
 	}
 	defer os.Remove(tmp.Name())
 	gz, _ := gzip.NewWriterLevel(tmp, gzip.BestSpeed)
-	cnt := &countingReader{r: rc, progress: opt.Progress}
+	cnt := &countingReader{r: rc, progress: progress}
 	n, err := io.Copy(gz, cnt)
 	if err == nil {
 		err = gz.Close()
@@ -123,14 +142,85 @@ func (s *Store) pullLinux(ctx context.Context, r name.Reference, desc *remote.De
 	}
 	if err != nil {
 		tmp.Close()
-		return Image{}, fmt.Errorf("image: extract %s: %w", r, err)
+		return 0, err
 	}
-	if err := os.Rename(tmp.Name(), final); err != nil {
-		return Image{}, err
+	if err := os.Rename(tmp.Name(), filepath.Join(dir, archiveName)); err != nil {
+		return 0, err
 	}
-	out.SizeBytes = n
 	_ = os.WriteFile(filepath.Join(dir, "size"), []byte(fmt.Sprint(n)), 0o640)
-	return out, s.put(r.Name(), out)
+	return n, nil
+}
+
+// hasDisk reports whether an ext4 disk was built in the image directory dir.
+func hasDisk(dir string) bool {
+	m, _ := filepath.Glob(filepath.Join(dir, "rootfs-*g.ext4"))
+	return len(m) > 0
+}
+
+// openArchive opens img's root file system archive, fetching it again by digest when it
+// was dropped. The open file stays readable if the archive is dropped meanwhile.
+func (s *Store) openArchive(ctx context.Context, img Image) (*os.File, error) {
+	path := filepath.Join(img.Dir, archiveName)
+	l := s.buildLock(path)
+	l.Lock()
+	defer l.Unlock()
+	f, err := os.Open(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return f, err
+	}
+	if err := s.refetch(ctx, img); err != nil {
+		return nil, fmt.Errorf("image: the root file system archive of %s was dropped (images.keep_blobs = false) and fetching it again failed: %w", img.Ref, err)
+	}
+	return os.Open(path)
+}
+
+// refetch downloads img's root file system archive again, by digest.
+func (s *Store) refetch(ctx context.Context, img Image) error {
+	r, err := name.ParseReference(img.Ref)
+	if err != nil {
+		return err
+	}
+	d := r.Context().Digest(img.Digest)
+	s.Log.Info("fetching the root file system archive again", "image", img.Ref, "digest", img.Digest)
+	ri, err := remote.Image(d, s.Refetch.remoteOpts(ctx)...)
+	if err != nil {
+		return err
+	}
+	if got, err := ri.Digest(); err != nil || got.String() != img.Digest {
+		return fmt.Errorf("the registry served %v for %s", got, d)
+	}
+	_, err = writeArchive(ri, img.Dir, nil)
+	return err
+}
+
+// dropArchive removes img's root file system archive once a disk has been built from it.
+func (s *Store) dropArchive(img Image) {
+	path := filepath.Join(img.Dir, archiveName)
+	l := s.buildLock(path)
+	l.Lock()
+	defer l.Unlock()
+	if !hasDisk(img.Dir) {
+		return
+	}
+	if err := os.Remove(path); err == nil {
+		s.Log.Info("dropped the root file system archive (images.keep_blobs = false)", "image", img.Ref)
+	}
+}
+
+// DropBuiltArchives removes the root file system archive of every Linux image that has a disk
+// built (images.keep_blobs = false). Images pulled before the setting changed converge.
+func (s *Store) DropBuiltArchives() {
+	entries, err := s.Entries()
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.OS == Linux && e.Dir != "" {
+			if _, err := os.Stat(filepath.Join(e.Dir, archiveName)); err == nil {
+				s.dropArchive(e.Image)
+			}
+		}
+	}
 }
 
 func readSizeHint(dir string, fallback int64) int64 {
@@ -164,7 +254,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 
 // RootFSPath returns the ext4 root filesystem for img at exactly sizeBytes, building and
 // caching it on first use. Sandboxes then get an APFS clone of this file.
-func (s *Store) RootFSPath(img Image, sizeBytes int64) (string, error) {
+func (s *Store) RootFSPath(ctx context.Context, img Image, sizeBytes int64) (string, error) {
 	if img.OS != Linux {
 		return "", fmt.Errorf("image: %s is not a linux image", img.Ref)
 	}
@@ -176,9 +266,9 @@ func (s *Store) RootFSPath(img Image, sizeBytes int64) (string, error) {
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	}
-	src, err := os.Open(filepath.Join(img.Dir, "rootfs.tar.gz"))
+	src, err := s.openArchive(ctx, img)
 	if err != nil {
-		return "", fmt.Errorf("image: rootfs archive for %s: %w (pull the image again)", img.Ref, err)
+		return "", err
 	}
 	defer src.Close()
 	gz, err := gzip.NewReader(src)
@@ -211,5 +301,8 @@ func (s *Store) RootFSPath(img Image, sizeBytes int64) (string, error) {
 		return "", err
 	}
 	s.Log.Info("built rootfs", "image", img.Ref, "sizeGiB", gib, "files", st.Files, "usedBlocks", st.UsedBlocks, "took", time.Since(t0).Round(time.Millisecond))
+	if s.DropArchives {
+		s.dropArchive(img)
+	}
 	return path, nil
 }
