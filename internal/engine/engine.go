@@ -266,6 +266,7 @@ func (e *Engine) ApplyDefaults(spec *sandbox.Spec, img image.Image) {
 }
 
 func (e *Engine) checkMounts(spec *sandbox.Spec) error {
+	var roots []string
 	for _, m := range spec.Mounts {
 		if m.HostPath == "" {
 			continue
@@ -274,8 +275,11 @@ func (e *Engine) checkMounts(spec *sandbox.Spec) error {
 		if err != nil {
 			return fmt.Errorf("mount %s: %w", m.HostPath, err)
 		}
+		if roots == nil {
+			roots = realRoots(e.Cfg.Storage.AllowedMountRoots)
+		}
 		ok := false
-		for _, root := range e.Cfg.Storage.AllowedMountRoots {
+		for _, root := range roots {
 			if rel, err := filepath.Rel(root, p); err == nil && rel != ".." && !startsWithDotDot(rel) {
 				ok = true
 			}
@@ -288,6 +292,20 @@ func (e *Engine) checkMounts(spec *sandbox.Spec) error {
 }
 
 func startsWithDotDot(rel string) bool { return len(rel) >= 3 && rel[:3] == "../" }
+
+// realRoots resolves the allowed mount roots the way host paths are resolved, so that the two
+// compare as real paths: on macOS /tmp and /var are symlinks into /private. A root that does
+// not exist (yet) is kept as written.
+func realRoots(roots []string) []string {
+	out := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if real, err := filepath.EvalSymlinks(r); err == nil {
+			r = real
+		}
+		out = append(out, filepath.Clean(r))
+	}
+	return out
+}
 
 // admit checks resources and acquires a macOS slot. Callers hold the store lock.
 func (e *Engine) admit(ctx context.Context, sb *sandbox.Sandbox) error {

@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/swissmarley/tupac/internal/sandbox"
@@ -89,5 +91,49 @@ func TestMacOSShareIsMounted(t *testing.T) {
 	spec.Mounts = []sandbox.Mount{{Volume: "src", Target: "/data"}}
 	if _, err := h.e.Create(ctx, spec); err == nil {
 		t.Fatal("a macOS mount on the read-only system volume must be refused at create")
+	}
+}
+
+// Host paths and allowed roots are compared as real paths: on macOS /tmp and /var are
+// symlinks into /private, so a root given as /tmp/x must admit /private/tmp/x/y, and the
+// other way round. A symlink inside a root that leads out of it is still refused.
+func TestMountRootsAreComparedAsRealPaths(t *testing.T) {
+	h := newHarness(t)
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "roots")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(real, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	escape := filepath.Join(real, "escape")
+	if err := os.Symlink(t.TempDir(), escape); err != nil {
+		t.Fatal(err)
+	}
+	check := func(root, host string) error {
+		h.e.Cfg.Storage.AllowedMountRoots = []string{root}
+		spec := linuxSpec(h)
+		spec.Mounts = []sandbox.Mount{{HostPath: host, Target: "/src"}}
+		return h.e.checkMounts(&spec)
+	}
+	for _, c := range []struct{ root, host string }{
+		{link, filepath.Join(real, "src")},
+		{link, filepath.Join(link, "src")},
+		{real, filepath.Join(link, "src")},
+		{link + "/", filepath.Join(real, "src")},
+	} {
+		if err := check(c.root, c.host); err != nil {
+			t.Errorf("root %s, host %s: %v", c.root, c.host, err)
+		}
+	}
+	for _, root := range []string{link, real} {
+		if err := check(root, escape); err == nil || !strings.Contains(err.Error(), "allowed_mount_roots") {
+			t.Errorf("root %s: a symlink out of the root must be refused, got %v", root, err)
+		}
+	}
+	// A root that does not exist admits nothing, and does not break the check.
+	if err := check(filepath.Join(real, "missing"), filepath.Join(real, "src")); err == nil {
+		t.Error("a missing root admitted a path outside it")
 	}
 }

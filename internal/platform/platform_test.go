@@ -83,7 +83,12 @@ func TestFindSiblingFollowsSymlinkedExecutable(t *testing.T) {
 // A release keeps its data in share/tupac next to bin/; /usr/local/bin/tupac may be a symlink
 // into the unpacked release.
 func TestFindSharedNextToBin(t *testing.T) {
-	root := t.TempDir()
+	// Real paths: a lookup through a symlink returns one (macOS's temp dir is under /var,
+	// itself a symlink to /private/var).
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	rel := filepath.Join(root, "tupac-v1")
 	for _, d := range []string{"bin", "share/tupac/guest"} {
 		if err := os.MkdirAll(filepath.Join(rel, d), 0o755); err != nil {
