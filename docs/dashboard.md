@@ -36,7 +36,8 @@ and sign in with an API key. Revoking a key ends its dashboard sessions at once.
 
 ## TupacBar (menu bar app)
 
-TupacBar puts TUPAC in the macOS menu bar.
+TupacBar puts TUPAC in the macOS menu bar. A release installs it in `/Applications`
+(`install.sh`); open it from there. From source:
 
 ```sh
 make bar                 # builds bin/TupacBar.app (ad-hoc signed, macOS 15+)
@@ -57,4 +58,4 @@ login Keychain from the settings window; create one with
 `~/.config/tupac/credentials` and then `$TUPAC_TOKEN`. *Open at login* registers it as a login
 item.
 
-To install it for good, copy `bin/TupacBar.app` to `/Applications`.
+To install a source build for good, copy `bin/TupacBar.app` to `/Applications`.

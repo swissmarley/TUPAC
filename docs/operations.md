@@ -33,9 +33,12 @@ in. A production host runs it as a LaunchDaemon instead: it starts at boot witho
 logged in, runs as the hidden `_tupac` service account, and restarts if it crashes.
 
 ```sh
-make build && sudo make install                      # binaries in /usr/local
+# the latest release (from source: make build && sudo make install)
+curl -fLO https://github.com/swissmarley/tupac/releases/latest/download/tupac-darwin-arm64.tar.gz
+tar xzf tupac-darwin-arm64.tar.gz && (cd tupac-darwin-arm64 && sudo ./install.sh)
+
 sudo tupac init --system --service-account --storage-root /Volumes/TupacData
-sudo tupac guest install --kernel path/to/Image
+sudo tupac guest install                             # from source: --kernel path/to/Image
 sudo tupac service install                           # installs and starts dev.tupac.tupacd
 sudo tupac key create --name me --scope admin --save # your admin key, in ~/.config/tupac/credentials
 tupac status
@@ -117,6 +120,19 @@ On start, recovery reconciles the restored records with what is actually on disk
 
 ## Upgrading
 
+From a release, download the new one and run its `install.sh` (see
+[getting started](getting-started.md#from-a-release-recommended)), then restart tupacd:
+
+```sh
+curl -fLO https://github.com/swissmarley/tupac/releases/latest/download/tupac-darwin-arm64.tar.gz
+rm -rf tupac-darwin-arm64 && tar xzf tupac-darwin-arm64.tar.gz && (cd tupac-darwin-arm64 && sudo ./install.sh)
+sudo launchctl kickstart -k system/dev.tupac.tupacd   # per-user setup: tupac down && tupac up
+sudo tupac guest install                              # per-user setup: tupac guest install
+tupac version
+```
+
+From source:
+
 ```sh
 git pull
 make build
@@ -127,8 +143,9 @@ tupac version
 
 - Running sandboxes keep running through the restart and are re-adopted.
 - The database schema is migrated automatically on start.
-- If the Linux guest agent changed, run `tupac guest install --kernel …` again: new Linux boots
-  get the new agent, running ones keep theirs until their next boot.
+- `tupac guest install` puts the new Linux guest agent (and, from a release, the new kernel)
+  in place: new Linux boots get them, running ones keep theirs until their next boot. From
+  source, run `tupac guest install --kernel …` again when the agent changed.
 - macOS images keep the agent they were sealed with. Seal them again to give new macOS
   sandboxes a newer agent.
 - In a cluster, upgrade one node at a time: `tupac node drain`, upgrade, restart,

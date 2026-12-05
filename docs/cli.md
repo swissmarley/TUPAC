@@ -24,7 +24,7 @@
 | `tupac down` | stop tupacd; running sandboxes keep running |
 | `tupac status` | capacity, macOS slots and sandboxes |
 | `tupac service install [--user U]` / `uninstall` / `print` | the LaunchDaemon for 24/7 operation (root) |
-| `tupac guest install --kernel IMAGE [--agent BIN]` | install the Linux guest kernel and build the initramfs |
+| `tupac guest install [--kernel IMAGE] [--agent BIN]` | install the Linux guest kernel (default: the one a release ships) and build the initramfs |
 | `tupac version` | version information |
 | `tupac completion bash\|zsh\|fish` | shell completion script |
 

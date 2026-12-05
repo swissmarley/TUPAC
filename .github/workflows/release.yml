@@ -1,0 +1,135 @@
+name: release
+# Builds a release and publishes it on GitHub: the macOS binaries (signed ad hoc), the agents,
+# TupacBar.app, the Linux guest kernel and the kernel's source.
+#
+#   Actions → release → Run workflow, version v1.2.3 (tags the selected branch's commit), or
+#   push a tag v1.2.3.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (v1.2.3, or v1.2.3-rc.1 for a pre-release)
+        required: true
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version || github.ref_name }}
+  LINUX_VERSION: "6.12.10"
+
+jobs:
+  kernel:
+    name: guest kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Check the version
+        run: |
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
+            { echo "::error::the version must look like v1.2.3 or v1.2.3-rc.1, not '$VERSION'"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential bc flex bison libssl-dev libelf-dev qemu-system-arm e2fsprogs
+      - name: Fetch Linux ${{ env.LINUX_VERSION }}
+        run: |
+          curl -fsSLO "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${LINUX_VERSION}.tar.xz"
+          tar xJf "linux-${LINUX_VERSION}.tar.xz"
+      - name: Build the kernel
+        run: guest/kernel/build.sh "linux-${LINUX_VERSION}" dist/guest
+      - name: Boot the full guest stack in QEMU
+        run: TUPAC_KERNEL=$PWD/dist/guest/Image go test -tags qemu -v -count=1 ./test/qemuboot/
+      - name: Collect the kernel and its source
+        run: |
+          mkdir release-kernel
+          cp dist/guest/Image dist/guest/config release-kernel/
+          mv "linux-${LINUX_VERSION}.tar.xz" release-kernel/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-kernel
+          path: release-kernel/
+          retention-days: 3
+
+  publish:
+    name: macOS build and release
+    needs: kernel
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Stamp the version into tupac-vmm
+        run: |
+          sed -i '' -E "s/^let version = \".*\"$/let version = \"${VERSION#v}\"/" swift/Sources/TupacVMM/main.swift
+          grep -qx "let version = \"${VERSION#v}\"" swift/Sources/TupacVMM/main.swift
+      - name: Build tupac, tupacd, the agents, tupac-vmm (signed) and TupacBar.app
+        run: make build bar VERSION="$VERSION"
+      - name: Check the build
+        run: |
+          bin/tupac version
+          test "$(bin/tupac-vmm version)" = "${VERSION#v}"
+          bin/tupac-vmm probe || true # VZ may be unavailable inside the runner VM
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-kernel
+          path: release-kernel
+      - name: Package
+        run: |
+          mkdir -p dist
+          mv "release-kernel/linux-${LINUX_VERSION}.tar.xz" dist/
+          scripts/package-release.sh "$VERSION" release-kernel dist
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'EOF'
+          ## Install
+
+          On a Mac with Apple Silicon and macOS 15 or later:
+
+          ```sh
+          curl -fLO https://github.com/@REPO@/releases/download/@VERSION@/tupac-darwin-arm64.tar.gz
+          tar xzf tupac-darwin-arm64.tar.gz
+          cd tupac-darwin-arm64 && sudo ./install.sh
+          ```
+
+          Then follow the [getting started guide](https://github.com/@REPO@/blob/@VERSION@/docs/getting-started.md):
+          `tupac init`, `tupac doctor --fix`, `tupac up` and `tupac guest install`. To upgrade, run
+          the new release's `install.sh` and restart tupacd ([operations](https://github.com/@REPO@/blob/@VERSION@/docs/operations.md#upgrading)).
+
+          The binaries are signed ad hoc, not notarized. macOS quarantines files downloaded with a
+          browser; `install.sh` lifts the quarantine from the release, and `curl` downloads are not
+          quarantined.
+
+          | Asset | Contents |
+          |---|---|
+          | `tupac-darwin-arm64.tar.gz` | `tupac`, `tupacd`, `tupac-vmm`, the guest agents, the Linux guest kernel, TupacBar.app and `install.sh` |
+          | `tupac-guest-kernel-@LINUX@-arm64.tar.gz` | the Linux guest kernel alone (`Image` and its `config`) |
+          | `linux-@LINUX@.tar.xz` | the Linux source the kernel is built from (GPL-2.0), with `guest/kernel/` of this release's source |
+          | `SHA256SUMS` | SHA-256 checksums, for example `grep darwin-arm64 SHA256SUMS \| shasum -a 256 -c` |
+          EOF
+          sed -i '' -e "s|@VERSION@|$VERSION|g" -e "s|@LINUX@|$LINUX_VERSION|g" -e "s|@REPO@|$GH_REPO|g" notes.md
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "release $VERSION exists: replacing its assets"
+            gh release upload "$VERSION" dist/* --clobber
+          else
+            pre=()
+            [[ $VERSION == *-* ]] && pre=(--prerelease)
+            gh release create "$VERSION" dist/* --target "$GITHUB_SHA" --title "TUPAC $VERSION" \
+              --notes-file notes.md --generate-notes "${pre[@]}"
+          fi
+          gh release view "$VERSION"

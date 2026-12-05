@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds TupacBar.app (menu bar app) from the Swift package and ad-hoc signs it.
-#   scripts/build-tupacbar.sh [output-dir]      (default: bin/)
+#   scripts/build-tupacbar.sh [output-dir]      (default: bin/; version: $VERSION or git describe)
 set -euo pipefail
 out="${1:-bin}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-version="$(git -C "$root" describe --tags --always 2>/dev/null || echo dev)"
+version="${VERSION:-$(git -C "$root" describe --tags --always 2>/dev/null || echo dev)}"
 cd "$root/swift"
 swift build -c release --product TupacBar
 app="$root/$out/TupacBar.app"

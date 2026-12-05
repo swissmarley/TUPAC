@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | r7 — implemented (engine, drivers, agent, API, SQLite, CLI, netstack, previews, PKI, Tailscale, dashboard, TupacBar, cluster); core engine validated on a Mac mini M1 (Linux and macOS sandboxes, the two-macOS-VM limit, sleep and wake). User documentation: [`docs/`](../README.md) |
+| **Status** | r8 — implemented (engine, drivers, agent, API, SQLite, CLI, netstack, previews, PKI, Tailscale, dashboard, TupacBar, cluster, shared directories and Rosetta in guests, restart policies, warm pools, image cache policy) and released as signed binaries on GitHub; core engine validated on a Mac mini M1 (Linux and macOS sandboxes, the two-macOS-VM limit, sleep and wake). User documentation: [`docs/`](../README.md) |
 | **Scope** | Whole system: compute, control plane, networking, storage, host ops, clustering |
 | **Targets** | macOS 15+ on Apple Silicon (`arm64`); feature-detected extras on macOS 26+ |
 | **Supersedes** | — |
@@ -79,7 +79,7 @@ blob retention), not the architecture: the same code scales up to larger Macs by
 | macOS SLA + VZ kernel enforcement: **max 2 concurrent macOS guests per host**, counted across *all* processes (Tart, UTM, …), not just ours | Three-layer enforcement (§6): controller accounting → worker hard semaphore → VZ start error treated as authoritative; `doctor` detects foreign macOS VMs |
 | Each VZ guest runs in a `com.apple.Virtualization.VirtualMachine` XPC process tied to the client process | `tupac-vmm` lifetime == VM lifetime; per-VM host CPU accounting must map XPC pids (best-effort), guest-side stats come from the agent |
 | Bridged networking requires the restricted `com.apple.vm.networking` entitlement | `bridge` profile = full-trust NAT (netstack or `VZNATNetworkDeviceAttachment`); true L2 bridging only for self-built binaries carrying an Apple-granted entitlement |
-| `com.apple.security.virtualization` entitlement required | `tupac-vmm` is signed with it (ad-hoc for dev builds, Developer ID + notarization for releases); `doctor` verifies the signature |
+| `com.apple.security.virtualization` entitlement required | `tupac-vmm` is signed with it (ad hoc, in source builds and in releases; Developer ID signing and notarization are future work); `doctor` verifies the signature |
 | `clonefile` works only within one APFS volume | Images, sandboxes, snapshots and volumes all live under one storage root; `doctor` checks `VOL_CAP_INT_CLONE` with a real probe clone |
 | Unix socket `sun_path` limit is 104 bytes on macOS | Runtime sockets live under a short fixed dir (`/var/tupac/run/<id>/`), never under the (long) storage path |
 | Nested virtualization: macOS-in-macOS-VM impossible; GitHub-hosted macOS runners are VMs | CI runs a `fake` driver; real-VM e2e tests run on a self-hosted Apple Silicon runner (§13) |
@@ -841,7 +841,7 @@ TUPAC/
 │   ├── ci-macos.yml                 # Go darwin build + Swift build/test (macos-15, no VMs)
 │   ├── guest-artifacts.yml          # kernel, initramfs, agent → OCI artifacts (linux/arm64)
 │   ├── e2e.yml                      # real VMs on self-hosted Apple Silicon runner
-│   └── release.yml                  # sign, notarize, Homebrew tap
+│   └── release.yml                  # kernel + QEMU boot, macOS build (signed ad hoc), GitHub release
 ├── api/
 │   ├── openapi/tupac.v1.yaml        # REST/WS contract (source of truth)
 │   ├── proto/agent/v1/agent.proto   # host ⇄ guest agent (gRPC over vsock)
@@ -916,7 +916,7 @@ TUPAC/
 │   ├── qemuboot/                    # boots the real guest stack in QEMU (build tag qemu)
 │   ├── e2e/                         # Go, build tag e2e
 │   └── fixtures/
-└── scripts/                         # sign.sh, dev-setup.sh, release.sh
+└── scripts/                         # build-tupacbar.sh, package-release.sh, install-release.sh
 ```
 
 ---

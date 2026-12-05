@@ -41,8 +41,9 @@ reported to Apple (<https://security.apple.com>). Tell us as well if TUPAC can m
 
 ## Supported versions
 
-TUPAC is released from the `main` branch. Fixes are made there; run the latest `main` to get
-them (see [upgrading](docs/operations.md#upgrading)).
+Security fixes go into `main` and ship in the next [release](https://github.com/swissmarley/tupac/releases).
+Only the latest release (and `main`) is supported: upgrade to get fixes (see
+[upgrading](docs/operations.md#upgrading)).
 
 ## Hardening
 

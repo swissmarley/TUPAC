@@ -39,12 +39,16 @@ Linux sandboxes boot a TUPAC kernel (`guest/kernel/tupac.config`, Linux 6.12 LTS
 initramfs holding the agent. Install them once, and again when you upgrade TUPAC:
 
 ```sh
-tupac guest install --kernel path/to/Image     # agent: tupac-agent-linux-arm64 next to tupac
+tupac guest install                            # the kernel a release ships in /usr/local/share/tupac/guest
+tupac guest install --kernel path/to/Image     # any other kernel, for example in a source build
 ```
 
-Get `Image` from the `guest-artifacts` CI workflow (artifact `tupac-guest-kernel-<version>`) or
-build it as described in [guest/kernel/README.md](../guest/kernel/README.md). Guest assets live
-in `<storage>/tupac/images/guest`.
+The agent is `tupac-agent-linux-arm64`, next to `tupac` or in `../libexec/tupac` (`--agent`
+picks another). Without a release, take `Image` from a release's
+`tupac-guest-kernel-<linux version>-arm64.tar.gz`, from the `guest-artifacts` CI workflow
+(artifact `tupac-guest-kernel-<version>`), or build it as described in
+[guest/kernel/README.md](../guest/kernel/README.md). Guest assets live in
+`<storage>/tupac/images/guest`.
 
 ### Private registries
 
