@@ -79,6 +79,7 @@ lint:
 	gofmt -l . | (! grep .)
 	$(GO) vet ./...
 	GOOS=darwin GOARCH=arm64 $(GO) vet ./...
+	$(GO) vet -tags qemu ./test/qemuboot/
 
 clean:
 	rm -rf $(BIN) dist swift/.build

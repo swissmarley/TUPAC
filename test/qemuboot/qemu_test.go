@@ -77,7 +77,7 @@ func TestBootMicroVM(t *testing.T) {
 	if err != nil {
 		t.Skipf("cannot pull %s: %v", ref, err)
 	}
-	base, err := store.RootFSPath(img, 1<<30)
+	base, err := store.RootFSPath(ctx, img, 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}

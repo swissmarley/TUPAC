@@ -23,7 +23,7 @@ public issues.
 make build        # tupac, tupacd and the agents (plus tupac-vmm, signed, on macOS)
 make test         # unit and integration tests
 make test-race    # with the race detector, as CI runs them
-make lint         # gofmt, go vet for linux and darwin
+make lint         # gofmt, go vet for linux and darwin (and the QEMU boot test)
 ```
 
 Most of the system can be developed and tested on Linux. The integration tests replace
@@ -78,8 +78,9 @@ it needs `TUPAC_KERNEL` pointing at a kernel `Image` and `qemu-system-aarch64`.
 
 Every push and pull request runs:
 
-- **ci-go** (Linux): `gofmt`, `go vet` for linux and darwin, OpenAPI validation, `buf lint`,
-  `go test -race ./...` as root, and a cross-build of the CLI, daemon and agents;
+- **ci-go** (Linux): `gofmt`, `go vet` for linux and darwin (and the QEMU boot test), OpenAPI
+  validation, `buf lint`, `go test -race ./...` as root, and a cross-build of the CLI, daemon
+  and agents;
 - **ci-macos**: Go tests on macOS, the Swift build and tests, `tupac-vmm probe` and an
   informational `tupac doctor`;
 - **guest-artifacts** (when the kernel or agent changes): builds the kernel and boots the full
