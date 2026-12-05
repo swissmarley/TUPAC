@@ -103,7 +103,42 @@ hostname = "tupac"
 | `kernel_path` | `<root>/tupac/images/guest/current/vmlinux` | the guest kernel, normally installed by `tupac guest install` |
 | `initramfs_path` | `<root>/tupac/images/guest/current/initramfs.cpio.gz` | the guest initramfs, likewise |
 | `boot_timeout` | `"30s"` | how long a boot may take until the guest agent answers |
-| `warm_pool` | `[]` | reserved for pre-booted pools; not used yet |
+| `warm_pool` | `[]` | warm pools: Linux sandboxes booted ahead of time and kept asleep, see below |
+
+### Warm pools
+
+Each `[[compute.linux.warm_pool]]` entry keeps `size` Linux sandboxes of one image booted
+once and then asleep. A create with the same image, vCPUs, memory and disk, and no volumes,
+Rosetta or snapshot source, takes one over and wakes it from its saved memory instead of
+booting a new VM. The sandbox gets the request's name, labels, environment, network policy,
+lifecycle and previews; only the boot is skipped.
+
+```toml
+[[compute.linux.warm_pool]]
+image = "ubuntu:24.04"
+cpu = 2              # default: compute.linux.default_cpu
+memory = "2GiB"      # default: compute.linux.default_memory
+size = 3
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `image` | (required) | image of the class; pulled if missing |
+| `cpu` | `default_cpu` | vCPUs of a member: a create must ask for the same |
+| `memory` | `default_memory` | memory of a member: a create must ask for the same |
+| `size` | `0` | sleeping members to keep ready (`0` turns the class off) |
+
+- Members use the default disk size, so a create that asks for another size boots as usual.
+- Asleep, a member holds no CPU or memory: it costs its disk clone and its saved memory
+  image on disk.
+- tupacd refills the pools in the background, within about 30 seconds of a take-over, and
+  replaces members when the image is pulled again with new content. It adds nothing while
+  the kill switch is engaged or sandboxes wait in the queue.
+- Members are not listed by `tupac ps` or the API; `tupac status` shows each pool as
+  `ready/size`. An image a pool keeps warm cannot be removed until its class is gone.
+- With `network.mode = "nat"`, a member only serves creates with the default network
+  profile, which decides its virtual NIC. With the netstack (the default) it serves any
+  profile.
 
 ## `[resources]`
 

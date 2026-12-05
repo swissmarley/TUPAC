@@ -63,6 +63,9 @@ message ConfigureRequest {
   // Linux: virtio-fs tag of the Rosetta share. The agent mounts it and registers Rosetta
   // with binfmt_misc as the handler for x86_64 ELF binaries. Empty: no Rosetta.
   string rosetta_tag = 7;
+  // The host's clock (Unix nanoseconds). A guest woken from a saved state resumes with the
+  // time it was saved at; the agent sets the guest clock when it is off by over a second.
+  int64 host_time_unix_nano = 8;
 }
 
 // ShareMount mounts the virtio-fs share `tag` at `target` inside the guest.

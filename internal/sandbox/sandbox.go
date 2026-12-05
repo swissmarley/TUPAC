@@ -303,6 +303,11 @@ type Sandbox struct {
 	ExpiresAt    time.Time `json:"expiresAt,omitempty"`
 	LastActivity time.Time `json:"lastActivityAt,omitempty"`
 	GuestIP      string    `json:"guestIP,omitempty"`
+	// ImageDigest is the digest of the image the sandbox's disk was made from.
+	ImageDigest string `json:"imageDigest,omitempty"`
+	// Pool is set while the sandbox waits, asleep, in a warm pool (compute.linux.warm_pool)
+	// for a create to claim it. Pooled sandboxes are not listed.
+	Pool string `json:"pool,omitempty"`
 	// StartedAt is when the sandbox last reached running.
 	StartedAt time.Time `json:"startedAt,omitempty"`
 	// Restarts tracks automatic restarts under lifecycle.restartPolicy.

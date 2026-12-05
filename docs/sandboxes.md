@@ -223,6 +223,15 @@ tupac sandbox create --image macos-15-tupac --memory 4GiB --name mac3 --queue
 tupac sandbox sleep mac1          # frees a slot: mac3 starts
 ```
 
+### Warm pools
+
+For Linux sandboxes that must be ready at once, a [warm pool](configuration.md#warm-pools)
+keeps a few booted ahead of time and asleep. A create with the pool's image and resources
+wakes one instead of booting: it runs in about the time of a wake, with the request's name,
+labels, environment and network policy. Volumes and Rosetta need devices that a saved VM
+does not have, so such creates boot as usual. `tupac status` shows how many members are
+ready.
+
 ## Volumes and host directories
 
 `--volume` shares a directory into the guest with virtio-fs:

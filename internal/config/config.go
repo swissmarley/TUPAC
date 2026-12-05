@@ -96,7 +96,9 @@ type Linux struct {
 	BootTimeout   Duration   `toml:"boot_timeout"`
 }
 
-// PoolSpec describes one warm-pool class.
+// PoolSpec describes one warm-pool class: Size Linux sandboxes of Image with CPU vCPUs and
+// Memory RAM (default: compute.linux.default_cpu and default_memory), booted ahead of time
+// and kept asleep until a create with the same image and resources takes one over.
 type PoolSpec struct {
 	Image  string   `toml:"image"`
 	CPU    int      `toml:"cpu"`
@@ -397,9 +399,21 @@ func (c *Config) Validate() error {
 	if c.Compute.MacOS.DefaultCPU < 1 || c.Compute.Linux.DefaultCPU < 1 {
 		errs = append(errs, errors.New("compute.*.default_cpu must be >= 1"))
 	}
-	for i, p := range c.Compute.Linux.WarmPool {
-		if p.Image == "" || p.CPU < 1 || p.Memory < 128*MiB || p.Size < 0 {
-			errs = append(errs, fmt.Errorf("compute.linux.warm_pool[%d] invalid", i))
+	for i := range c.Compute.Linux.WarmPool {
+		p := &c.Compute.Linux.WarmPool[i]
+		if p.CPU == 0 {
+			p.CPU = c.Compute.Linux.DefaultCPU
+		}
+		if p.Memory == 0 {
+			p.Memory = c.Compute.Linux.DefaultMemory
+		}
+		switch {
+		case strings.TrimSpace(p.Image) == "":
+			errs = append(errs, fmt.Errorf("compute.linux.warm_pool[%d]: image is required", i))
+		case p.CPU < 1 || p.Memory < 128*MiB:
+			errs = append(errs, fmt.Errorf("compute.linux.warm_pool[%d]: cpu must be >= 1 and memory >= 128MiB", i))
+		case p.Size < 0:
+			errs = append(errs, fmt.Errorf("compute.linux.warm_pool[%d]: size must be >= 0", i))
 		}
 	}
 	for _, r := range c.Storage.AllowedMountRoots {

@@ -21,6 +21,7 @@ const (
 	ProblemQueueTimeout   = "scheduling/queue-timeout"
 	ProblemInvalidSpec    = "validation/invalid-spec"
 	ProblemNotFound       = "resource/not-found"
+	ProblemNameTaken      = "resource/name-taken"
 	ProblemForeignMacOSVM = "capacity/foreign-macos-vm"
 )
 

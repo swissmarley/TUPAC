@@ -168,6 +168,7 @@ type prefix with `?type=`.
 |---|---|
 | `sandbox.<state>` | every state change (`sandbox.running`, `sandbox.error`, …) |
 | `sandbox.restart` | the [restart policy](sandboxes.md#restart-policy) restarts a sandbox |
+| `pool.claimed` | a create took over a [warm-pool](configuration.md#warm-pools) member |
 | `snapshot.created`, `.restored`, `.deleted` | snapshots |
 | `preview.created`, `.deleted` | previews |
 | `sandbox.egress.updated` | egress rules changed |
@@ -196,6 +197,8 @@ Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem documents
 | `storage/insufficient-space` | 507 | not enough free disk |
 | `scheduling/no-capable-node` | 422 | no node can run this kind of sandbox |
 | `state/invalid-transition` | 409 | the sandbox is not in a state that allows this |
+| `resource/name-taken` | 409 | another sandbox already has this name |
+| `image/in-use` | 409 | a sandbox or a warm pool uses the image |
 | `validation/invalid-spec` | 422 | the request is invalid; `detail` says why |
 | `idempotency/key-reuse` | 422 | an `Idempotency-Key` reused with a different request |
 | `resource/not-found` | 404 | no such sandbox, snapshot, image, … (or not visible to this key) |

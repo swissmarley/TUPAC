@@ -64,6 +64,10 @@ func (a *App) statusCmd() *cobra.Command {
 				}
 				fmt.Fprintf(a.Out, "driver:      %-9s %s\n", d.Name, st)
 			}
+			for _, p := range capy.WarmPools {
+				fmt.Fprintf(a.Out, "warm pool:   %s, %d vCPU, %s: %d/%d ready\n",
+					p.Image, p.CPU, config.ByteSize(p.MemoryMiB<<20).Human(), p.Ready, p.Size)
+			}
 			if capy.Frozen {
 				fmt.Fprintln(a.Out, "KILL SWITCH ENGAGED: admissions are frozen (tupac panic --release)")
 			}

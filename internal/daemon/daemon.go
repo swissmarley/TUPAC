@@ -345,6 +345,9 @@ func every(ctx context.Context, wg *sync.WaitGroup, interval time.Duration, fn f
 // startLoops runs periodic maintenance (RFC 0001 §9.5).
 func (d *Daemon) startLoops(ctx context.Context, wg *sync.WaitGroup) {
 	e := d.Engine
+	// Warm pools fill in the background: a member takes a pull, a boot and a sleep.
+	fillPools := func() { e.Go(e.FillPools) }
+	fillPools()
 	// VMs that end on their own are noticed within seconds, so restart policies act promptly.
 	every(ctx, wg, 5*time.Second, func(ctx context.Context) {
 		e.CheckExits(ctx)
@@ -356,6 +359,7 @@ func (d *Daemon) startLoops(ctx context.Context, wg *sync.WaitGroup) {
 			d.Log.Info("lifecycle reaper", "destroyed", destroyed, "slept", slept)
 		}
 		e.DispatchQueue(ctx)
+		fillPools()
 	})
 	every(ctx, wg, 2*time.Minute, func(ctx context.Context) {
 		if _, err := e.Recover(ctx); err != nil {

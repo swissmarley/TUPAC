@@ -146,7 +146,7 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
     delete:
       tags: [images]
-      summary: Remove an image (409 while used by a sandbox)
+      summary: Remove an image (409 while used by a sandbox or kept warm by a warm pool)
       parameters: [{ $ref: "#/components/parameters/ID" }]
       responses:
         "204": { description: "Removed" }
@@ -181,6 +181,7 @@ paths:
       responses:
         "201": { description: "Admitted", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
         "202": { description: "Queued", content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
+        "409": { description: "resource/name-taken: another sandbox has this name", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
         "422": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/Capacity" }
         "507": { $ref: "#/components/responses/Problem" }
@@ -930,6 +931,17 @@ components:
         usedMemoryBytes: { type: integer }
         frozen: { type: boolean }
         drivers: { type: array, items: { type: object, properties: { name: { type: string }, os: { type: string }, available: { type: boolean }, reason: { type: string } } } }
+        warmPools:
+          type: array
+          description: Warm-pool classes (compute.linux.warm_pool) and how many members are ready
+          items:
+            type: object
+            properties:
+              image: { type: string }
+              cpu: { type: integer }
+              memoryMiB: { type: integer }
+              size: { type: integer }
+              ready: { type: integer }
     Info:
       type: object
       properties:

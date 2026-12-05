@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -61,5 +62,22 @@ func TestCheckMounts(t *testing.T) {
 		if err := checkMounts(c.m); (err == nil) != c.ok {
 			t.Errorf("%v: ok=%v, got %v", c.m, c.ok, err)
 		}
+	}
+}
+
+func TestConfigureSyncsClock(t *testing.T) {
+	s := NewServer(logging.Discard())
+	s.SetHostname = func(string) error { return nil }
+	var set []time.Time
+	s.SetClock = func(t time.Time) error { set = append(set, t); return nil }
+	ahead := time.Now().Add(time.Hour) // the guest slept for an hour
+	if _, err := s.Configure(context.Background(), &agentv1.ConfigureRequest{HostTimeUnixNano: ahead.UnixNano()}); err != nil {
+		t.Fatal(err)
+	}
+	if len(set) != 1 || !set[0].Equal(time.Unix(0, ahead.UnixNano())) {
+		t.Fatalf("clock not set to the host's: %v", set)
+	}
+	if _, err := s.Configure(context.Background(), &agentv1.ConfigureRequest{HostTimeUnixNano: time.Now().UnixNano()}); err != nil || len(set) != 1 {
+		t.Fatalf("a clock within a second must be left alone: %v %v", set, err)
 	}
 }

@@ -355,6 +355,7 @@ func (d *Driver) Start(ctx context.Context, sb *sandbox.Sandbox, img image.Image
 	if spec.Linux != nil && spec.Linux.Rosetta {
 		cfg.RosettaTag = vmm.RosettaShareTag
 	}
+	cfg.HostTimeUnixNano = time.Now().UnixNano() // a woken guest's clock is behind
 	res, err := ac.API.Configure(ctx, cfg)
 	if err != nil {
 		return fail(fmt.Errorf("configure agent: %w", err))

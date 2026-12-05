@@ -21,3 +21,4 @@ func resizeRootFS() (bool, string, error)      { return false, "unsupported", ni
 func powerOff(bool, bool) error                { return errors.New("unsupported") }
 func mountShare(string, string, bool) error    { return errors.New("unsupported") }
 func setupRosetta(string) error                { return errNoRosetta }
+func setClock(time.Time) error                 { return errors.New("unsupported") }

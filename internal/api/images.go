@@ -172,6 +172,10 @@ func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request, p *auth.Pri
 			return &sandbox.Problem{Type: "image/in-use", Title: "Image in use", Status: 409, Detail: "used by sandbox " + sb.ID}
 		}
 	}
+	if s.Engine.PoolKeeps(img) {
+		return &sandbox.Problem{Type: "image/in-use", Title: "Image in use", Status: 409,
+			Detail: "kept warm by compute.linux.warm_pool: remove its class from the configuration and restart tupacd first"}
+	}
 	if err := s.Engine.Images.Remove(img.Ref, s.Engine.Storage); err != nil {
 		if errors.Is(err, image.ErrNotFound) {
 			return sandbox.ErrNotFound("image", img.Ref)

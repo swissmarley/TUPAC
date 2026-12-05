@@ -90,6 +90,7 @@ func main() {
 	// A guest power-off ends the fake VM instead of touching the host.
 	as.PowerOff = func(bool) error { f.exit(vmm.ExitClean, "guest-poweroff", ""); return nil }
 	as.SetHostname = func(string) error { return nil } // never rename the host
+	as.SetClock = func(time.Time) error { return nil } // nor set its clock
 	as.ApplyMounts = func(mounts []*agentv1.ShareMount, rosettaTag string) error {
 		return recordMounts(spec, filepath.Join(filepath.Dir(*specPath), "mounts.json"), mounts, rosettaTag)
 	}

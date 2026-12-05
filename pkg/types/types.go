@@ -449,16 +449,27 @@ type Slots struct {
 
 // Capacity is the response of GET /v1/capacity.
 type Capacity struct {
-	MacOSSlots     Slots    `json:"macosSlots"`
-	CPUs           int      `json:"cpus"`
-	MemoryBytes    uint64   `json:"memoryBytes"`
-	MemoryBudget   uint64   `json:"memoryBudget"`
-	MemoryPressure string   `json:"memoryPressure"`
-	DiskAvail      uint64   `json:"diskAvailBytes"`
-	UsedVCPUs      int      `json:"usedVCPUs"`
-	UsedMemory     uint64   `json:"usedMemoryBytes"`
-	Drivers        []Driver `json:"drivers"`
-	Frozen         bool     `json:"frozen,omitempty"`
+	MacOSSlots     Slots      `json:"macosSlots"`
+	CPUs           int        `json:"cpus"`
+	MemoryBytes    uint64     `json:"memoryBytes"`
+	MemoryBudget   uint64     `json:"memoryBudget"`
+	MemoryPressure string     `json:"memoryPressure"`
+	DiskAvail      uint64     `json:"diskAvailBytes"`
+	UsedVCPUs      int        `json:"usedVCPUs"`
+	UsedMemory     uint64     `json:"usedMemoryBytes"`
+	Drivers        []Driver   `json:"drivers"`
+	Frozen         bool       `json:"frozen,omitempty"`
+	WarmPools      []WarmPool `json:"warmPools,omitempty"`
+}
+
+// WarmPool reports one warm-pool class (compute.linux.warm_pool): sandboxes booted ahead of
+// time and kept asleep, which a matching create takes over.
+type WarmPool struct {
+	Image     string `json:"image"`
+	CPU       int    `json:"cpu"`
+	MemoryMiB uint64 `json:"memoryMiB"`
+	Size      int    `json:"size"`
+	Ready     int    `json:"ready"`
 }
 
 // Driver describes a compute driver.
